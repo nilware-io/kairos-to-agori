@@ -72,7 +72,7 @@ function MindRow({ label, text }: { label: string; text: string }) {
 }
 
 export default function App({ langSet, setLangSet }: { langSet: LangSetting; setLangSet: (l: LangSetting) => void }) {
-  const [model, setModel] = useSetting<ModelId>("model5", "canvas5");
+  const [model, setModel] = useSetting<ModelId>("model6", "r6pre0");     // new key: the new default applies to everyone once
   const [backend, setBackend] = useSetting<Backend>("backend", hasGpu ? "webgpu" : "wasm");
   const [temp, setTemp] = useSetting("temp", 0.8);
   const [tempAc, setTempAc] = useSetting("tempAc", 0.7);
@@ -375,7 +375,7 @@ export default function App({ langSet, setLangSet }: { langSet: LangSetting; set
                 <InputLabel>{L("Μοντέλο", "Model")}</InputLabel>
                 <Select label={L("Μοντέλο", "Model")} value={model} disabled={running} onChange={(e) => setModel(e.target.value as ModelId)}>
                   <MenuItem value="to-agori-r6" disabled>to-agori-r6 {L("(σε εκπαίδευση: ελληνικά + αγγλικά)", "(in training: Greek + English)")}</MenuItem>
-                  {MODEL_ORDER.map((m) => <MenuItem key={m} value={m}>{MODELS[m].label}{m === "canvas5" ? L(" (προεπιλογή)", " (default)") : ""}</MenuItem>)}
+                  {MODEL_ORDER.map((m) => <MenuItem key={m} value={m}>{MODELS[m].label}{m === "r6pre0" ? L(" (προεπιλογή)", " (default)") : ""}</MenuItem>)}
                 </Select>
               </FormControl>
               <FormControl size="small" fullWidth>
