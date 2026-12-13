@@ -7,13 +7,15 @@ label -> index mapping and the frozen held-out part of B, which is excluded here
 Nothing per file reaches this repository or the logs: the code knows only the labels A and B, and file
 positions/paths stay inside the process.
 
-Symbols: music has no phones or letters. The symbol for music is "·" (the middle dot of our punctuation
-vocabulary, P.PUNCT[4]). It has two roles (Στεφ, 13/12/2026): the Greek ano teleia in text, and music.
-Where the "·" events sit is an option (--music_sym):
-  period  (default; Στεφ 13/12/2026: "μάλλον περιοδικά η καλύτερη επιλογή") one "·" every --music_period s
+Symbols: music has no phones or letters. Music has its own four symbols (Στεφ, 14/12/2026, replacing the earlier
+"·"): ♩ (U+2669), ♪ (U+266A), ♫ (U+266B), ♬ (U+266C), chosen by how long the music has lasted so far (as the ear
+heard it: from the start of the crop), and emitted repeatedly. Class k of an event at time t (s):
+k = number of NOTE_EDGES <= t, i.e. by default ♩ [0, 1) s, ♪ [1, 3), ♫ [3, 8), ♬ >= 8 s (--music_note_edges).
+Where the events sit is an option (--music_sym):
+  period  (default; Στεφ 13/12/2026: "μάλλον περιοδικά η καλύτερη επιλογή") one note every --music_period s
           (default PERIOD = 0.5 s), from a random phase per crop
-  onset   one "·" per detected onset (spectral flux, min gap MIN_GAP): rhythm in the symbol stream
-  segment one "·" at the start of each music crop
+  onset   one note per detected onset (spectral flux, min gap MIN_GAP): rhythm in the symbol stream
+  segment one note at the start of each music crop
 MIT license.
 """
 from __future__ import annotations
@@ -29,8 +31,10 @@ from scipy.signal import resample_poly
 
 KAIROS = Path.home() / "projects/kairos/kairos"
 SR = 24000
-MIN_GAP = 0.10        # s between "·" onsets
+MIN_GAP = 0.10        # s between onset notes
 PERIOD = 0.5
+NOTES = ("♩", "♪", "♫", "♬")
+NOTE_EDGES = (1.0, 3.0, 8.0)  # s of music heard so far: ♩ | ♪ | ♫ | ♬
 HOP = 240             # 10 ms at 24 kHz, onset detection
 VAL_MOD = 50          # files with sha256 % VAL_MOD == 0 are our own val (2%)
 
@@ -63,6 +67,11 @@ def onsets(y: np.ndarray, sr: int = SR, min_gap: float = MIN_GAP) -> np.ndarray:
         if t - last >= min_gap:
             out.append(t); last = t
     return np.array(out)
+
+
+def note_class(t, edges=NOTE_EDGES):
+    """0..3 = ♩ ♪ ♫ ♬ for events at times t (s of music heard so far)"""
+    return np.searchsorted(np.asarray(edges), np.asarray(t), side="right")
 
 
 def symbol_times(y, mode: str, dur: float, period: float = PERIOD, rng=None):
@@ -154,4 +163,4 @@ if __name__ == "__main__":       # smoke: aggregate counts only
     for _ in range(8):
         y, ts = m.crop()
         n.append(len(ts) / 15.0)
-    print(f"8 crops in {time.time() - t:.2f}s; '·' per s: {np.round(n, 1).tolist()}")
+    print(f"8 crops in {time.time() - t:.2f}s; notes per s: {np.round(n, 1).tolist()}")

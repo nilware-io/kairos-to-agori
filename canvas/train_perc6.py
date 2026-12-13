@@ -8,8 +8,9 @@ utterance trains both channels' perception (heard other through enc_user, heard 
 
 Stage E0 (music pretraining of the ear, as KAIROS Υ7Α pretrains its cortex on the family archives): --music adds
 crops of A/B decoded on demand (canvas/music7.py), Mimi-encoded on the fly. On music the phone and ARPAbet tiers
-must stay blank and the letter tier emits "·" (music symbol, also the ano teleia) at the --music_sym events
-(default: periodic, every --music_period s).
+and the letter tier must stay blank; a new music tier (Mus, blank + ♩ ♪ ♫ ♬) emits a note at every --music_sym event
+(default: periodic, every --music_period s), its class set by how long the music has lasted (music7.NOTE_EDGES).
+On speech batches the music tier must stay blank.
 --pred adds self-supervised prediction heads (as Υ7Α's 4/12/28 ms heads, here +1/+3/+7 frames = 40/120/280 ms):
 from the perception state at t, predict the Mimi codebook-0 token of frame t+k. They train on every batch.
 MIT license.
@@ -76,8 +77,29 @@ class Libri:
         return t(x), t(tl), t(tgt), t(ln), {"t0": t(ev["t0"]), "t1": t(ev["t1"]), "valid": t(valid)}, t(ids)
 
 
-DOT = P.PUNCT.index("·") + P.PU0 - P.GR0 + 1          # "·" in the letter tier (index 0 = CTC blank)
+N_NOTE = 4                                              # ♩ ♪ ♫ ♬ (music tier; index 0 = CTC blank)
 N_CODE = 2048
+
+
+class Mus(torch.nn.Module):
+    """per channel: perception hidden -> music-tier logits (blank + ♩ ♪ ♫ ♬)"""
+
+    def __init__(self, pd):
+        super().__init__()
+        self.h = torch.nn.ModuleList(torch.nn.Linear(pd, N_NOTE + 1) for _ in range(2))
+
+    def logits(self, model, c):
+        h = self.h[c]
+        return h(model._perc[c][2].to(h.weight.dtype) if not torch.is_autocast_enabled() else model._perc[c][2])
+
+    def blank_loss(self, model, tl):
+        """speech: the music tier stays blank (per frame)"""
+        tot = 0
+        for c in (0, 1):
+            lp = self.logits(model, c).float().log_softmax(-1)[..., 0]
+            m = torch.arange(lp.shape[1], device=lp.device)[None] < tl[:, None]
+            tot = tot - (lp * m).sum() / m.sum().clamp_min(1)
+        return tot
 
 
 class Pred(torch.nn.Module):
@@ -117,6 +139,8 @@ class MusicBatches:
         self.pc, self.dev, self.tmax = polyphase_codes, dev, a.tmax
         self.mimi = prepare_data.MimiCodec(dev)
         self.dur = (a.tmax // 2 + 1) * 0.08
+        self.edges = tuple(float(v) for v in a.music_note_edges.split(","))
+        self.nc = music7.note_class
         mix = music7.mix_arg(a.music)
         if n_fixed:                                       # val: fixed crops, decoded once
             m = music7.Music(split, self.dur, mix=mix, sym=a.music_sym, period=a.music_period)
@@ -139,7 +163,8 @@ class MusicBatches:
         n = max(1, max(int((c[1] < T * 0.04).sum()) for c in crops))
         tg, ln = np.zeros((B, n), np.int64), np.zeros(B, np.int64)
         for b, c in enumerate(crops):
-            k = int((c[1] < T * 0.04).sum()); tg[b, :k] = DOT; ln[b] = k
+            ts = c[1][c[1] < T * 0.04]
+            tg[b, : len(ts)] = self.nc(ts, self.edges) + 1; ln[b] = len(ts)
         t = lambda z: torch.from_numpy(z).to(self.dev)  # noqa: E731
         return t(x), t(tl), t(tg), t(ln)
 
@@ -147,8 +172,8 @@ class MusicBatches:
         return self.encode(next(self.it))
 
 
-def losses_music(model, x, tl, tg, ln):
-    """music: phone + ARPAbet tiers blank (empty targets), letter tier = "·" events"""
+def losses_music(model, mus, x, tl, tg, ln):
+    """music: phone, letter and ARPAbet tiers blank (empty targets); music tier = ♩ ♪ ♫ ♬ events"""
     model.perceive(x)
     out, tot = {}, 0
     B = x.shape[0]
@@ -156,11 +181,12 @@ def losses_music(model, x, tl, tg, ln):
     zl = torch.zeros(B, dtype=torch.long, device=x.device)
     for c in (0, 1):
         lph, lgr, _ = model._perc[c]
-        for nm, lg, t, l_ in (("ph", lph, z, zl), ("ar", model._ar[c], z, zl), ("dot", lgr, tg, ln)):
+        for nm, lg, t, l_ in (("ph", lph, z, zl), ("gr", lgr, z, zl), ("ar", model._ar[c], z, zl),
+                              ("note", mus.logits(model, c), tg, ln)):
             l = F.ctc_loss(lg.float().log_softmax(-1).transpose(0, 1), t, tl, l_, blank=0, reduction="none",
                            zero_infinity=True)
             # empty targets (blank tiers): per frame; "·" tier: per target symbol (as reduction="mean")
-            l = (l / (tl.float() if nm != "dot" else l_.clamp_min(1).float())).mean()
+            l = (l / (tl.float() if nm != "note" else l_.clamp_min(1).float())).mean()
             out[f"m{nm}{c}"] = l.detach()
             tot = tot + l
     out["loss"] = tot
@@ -168,13 +194,13 @@ def losses_music(model, x, tl, tg, ln):
 
 
 @torch.no_grad()
-def evaluate_music(model, mv, pred, dev):
+def evaluate_music(model, mus, mv, pred, dev):
     model.eval()
     agg, nb = {}, len(mv.fixed)
-    cnt = {k: 0.0 for k in ("dot_ed", "dot_ref", "dot_hyp", "fa_ph", "fa_ar", "sec")}
+    cnt = {k: 0.0 for k in ("note_ed", "note_ref", "note_hyp", "fa_ph", "fa_gr", "fa_ar", "sec")}
     for x, tl, tg, ln in mv.fixed:
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            o = losses_music(model, x, tl, tg, ln)
+            o = losses_music(model, mus, x, tl, tg, ln)
             if pred is not None:
                 o.update(pred.loss(model, x, tl)[1])
         for k, v in o.items():
@@ -183,15 +209,16 @@ def evaluate_music(model, mv, pred, dev):
             lph, lgr, _ = model._perc[c]
             for b in range(len(tl)):
                 T = int(tl[b])
-                h, r = greedy(lgr[b].float(), T), tg[b, : ln[b]].tolist()
-                cnt["dot_ed"] += edit_distance(h, r); cnt["dot_ref"] += len(r)
-                cnt["dot_hyp"] += sum(1 for u in h if u == DOT)
-                cnt["fa_ph"] += len(greedy(lph[b].float(), T)); cnt["fa_ar"] += len(greedy(model._ar[c][b].float(), T))
+                h, r = greedy(mus.logits(model, c)[b].float(), T), tg[b, : ln[b]].tolist()
+                cnt["note_ed"] += edit_distance(h, r); cnt["note_ref"] += len(r); cnt["note_hyp"] += len(h)
+                cnt["fa_ph"] += len(greedy(lph[b].float(), T)); cnt["fa_gr"] += len(greedy(lgr[b].float(), T))
+                cnt["fa_ar"] += len(greedy(model._ar[c][b].float(), T))
                 cnt["sec"] += T * 0.04
     model.train()
-    agg["mus_dot_cer"] = cnt["dot_ed"] / max(1, cnt["dot_ref"])
-    agg["mus_dot_ratio"] = cnt["dot_hyp"] / max(1, cnt["dot_ref"])
+    agg["mus_note_cer"] = cnt["note_ed"] / max(1, cnt["note_ref"])
+    agg["mus_note_ratio"] = cnt["note_hyp"] / max(1, cnt["note_ref"])
     agg["mus_fa_ph_per_s"] = cnt["fa_ph"] / cnt["sec"]
+    agg["mus_fa_gr_per_s"] = cnt["fa_gr"] / cnt["sec"]
     agg["mus_fa_ar_per_s"] = cnt["fa_ar"] / cnt["sec"]
     return agg
 
@@ -343,8 +370,9 @@ def main():
     p.add_argument("--replay", type=float, default=0.25, help="E2: fraction of steps on the English stage-A task")
     p.add_argument("--music", default="", help="E0: music sources and weights, e.g. A:0.85,B:0.15 (KAIROS Υ7Α archives)")
     p.add_argument("--music_frac", type=float, default=0.7, help="fraction of steps on music when --music")
-    p.add_argument("--music_sym", default="period", choices=("period", "onset", "segment"), help='where "·" events sit')
-    p.add_argument("--music_period", type=float, default=0.5, help='s between "·" events (--music_sym period)')
+    p.add_argument("--music_sym", default="period", choices=("period", "onset", "segment"), help="where note events sit")
+    p.add_argument("--music_period", type=float, default=0.5, help="s between note events (--music_sym period)")
+    p.add_argument("--music_note_edges", default="1,3,8", help="s of music heard so far: ♩ | ♪ | ♫ | ♬")
     p.add_argument("--music_workers", type=int, default=4)
     p.add_argument("--music_val", type=int, default=96, help="fixed val music crops")
     p.add_argument("--pred", default="1,3,7", help="future frames predicted from perception (\"\" = off)")
@@ -382,6 +410,14 @@ def main():
         pred = pred.to(dev).train()
     train_p = [q for n, q in model.named_parameters() if n.startswith(("perc", "adapter", "new_ch"))]
     train_p += list(pred.parameters()) if pred is not None else []
+    mus = None
+    if a.music:
+        mus = Mus(mc.perc_d)
+        src = rk if a.resume else ck
+        if src.get("mus") is not None:
+            mus.load_state_dict(src["mus"]); print("music tier loaded")
+        mus = mus.to(dev).train()
+        train_p += list(mus.parameters())
     trunk_p = [q for n, q in model.named_parameters() if n.startswith("trunk.")]
     for n, q in model.named_parameters():
         q.requires_grad_(n.startswith(("perc", "adapter", "new_ch", "trunk.")))
@@ -407,16 +443,18 @@ def main():
         if step % a.eval_every == 0 and (step != start or not a.resume):
             ev_ = evaluate_greek(model, gva, a, dev) if a.greek else evaluate(model, va, a, dev)
             if mva is not None:
-                ev_.update(evaluate_music(model, mva, pred, dev))
+                ev_.update(evaluate_music(model, mus, mva, pred, dev))
             print(f"EVAL {step}: " + " ".join(f"{k} {v:.4f}" for k, v in sorted(ev_.items())), flush=True)
             log.write(json.dumps({"step": step, "eval": ev_}) + "\n"); log.flush()
             sd = {"model": model.state_dict(), "config": cfg.to_dict(), "mind": mc.to_dict(), "arch": "canvas6",
                   "stage": stage, "step": step, "eval": ev_, "silence_frame": ck["silence_frame"],
-                  "pred": pred.state_dict() if pred is not None else None, "pred_ks": pred.ks if pred is not None else None}
+                  "pred": pred.state_dict() if pred is not None else None, "pred_ks": pred.ks if pred is not None else None,
+                  "mus": mus.state_dict() if mus is not None else None, "mus_notes": "♩♪♫♬",
+                  "mus_note_edges": a.music_note_edges if mus is not None else None}
             torch.save(sd, out / "ckpt_last.pt")
             score = sum(ev_[k] for k in ("per_ph0", "per_ph1", "per_gr0", "per_gr1")) if a.greek else ev_["per0"] + ev_["per1"]
             if mva is not None:
-                score += ev_["mus_dot_cer"]
+                score += ev_["mus_note_cer"]
             if score < best:
                 best = score
                 torch.save(sd, out / "ckpt_best.pt")
@@ -430,10 +468,12 @@ def main():
         for g in opt.param_groups:
             g["lr"] = lr * g["m"]
         r = rng.random()
+        is_music = False
         if mtr is not None and r < a.music_frac:
             x, tl, tg, ln = mtr.next()
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                o = losses_music(model, x, tl, tg, ln)
+                o = losses_music(model, mus, x, tl, tg, ln)
+            is_music = True
         elif a.greek and (rng.random() >= a.replay):
             x, tl, tg = gtr.batch(rng.integers(0, len(gtr.man), a.batch_size), rng, dev)
             with torch.autocast("cuda", dtype=torch.bfloat16):
@@ -442,6 +482,11 @@ def main():
             x, tl, tgt, ln, ev, ids = tr.batch(rng.integers(0, len(tr.man), a.batch_size), rng, dev)
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 o = losses(model, x, tl, tgt, ln, ev, ids, a.w_lm)
+        if mus is not None and not is_music:                      # speech: the music tier stays blank
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                lb = mus.blank_loss(model, tl)
+            o["loss"] = o["loss"] + lb
+            o["mus_blank"] = lb.detach()
         if pred is not None:
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 lp_, po = pred.loss(model, x, tl)
