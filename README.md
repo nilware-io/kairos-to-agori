@@ -6,6 +6,8 @@
 
 **Live:** https://ornio.nilware.io/kairos/ (Greek / English UI, installable as an app)
 
+**Wiki:** https://github.com/nilware-io/kairos-to-agori/wiki: the model ([Το αγόρι](https://github.com/nilware-io/kairos-to-agori/wiki/%CE%A4%CE%BF-%CE%B1%CE%B3%CF%8C%CF%81%CE%B9)), the ΚΑΙΡΟΣ Ο5δ design docs (in Greek), and the [glossary](docs/glossary.md).
+
 - **Audio:** [Mimi](https://github.com/kyutai-labs/moshi) codec, frozen, 12 codebooks.
 - **"Canvas of the future":** a temporal transformer plus a diffusion canvas over the coming seconds, with a speak gate. The canvas3 / 5 models use 40 ms frames.
 - **Phonetic mind (canvas5):** a Υ6Φ trunk with heard and thought symbol events.
@@ -19,6 +21,10 @@
 | `canvas/web/engine` | WASM engine (Rust / candle) |
 | `gen_v2/`, `tts_eval/` | dialog generation and TTS evaluation |
 
-Data, checkpoints and weights are not in the repository. Design docs (ΚΑΙΡΟΣ Ο5δ) and the model page: [wiki](https://github.com/nilware-io/kairos-to-agori/wiki).
+Data, checkpoints and weights are not in the repository.
 
 MIT © 2026 nilware.io. Mimi: Kyutai, CC-BY 4.0.
+
+## Glossary / Γλωσσάριο
+
+[docs/glossary.md](docs/glossary.md) is the shared English-Greek glossary of the nilware.io repositories, kept identical in each. The Greek text of the wiki follows it.
