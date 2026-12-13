@@ -33,7 +33,7 @@ import phonetics as P  # noqa: E402
 from canvas6_bridge import BUCKETS, SymbolReader, SymbolWriter, bucket_of, reader_targets  # noqa: E402
 from canvas_model import CanvasConfig, CanvasModel  # noqa: E402
 
-TIERS = {"phone": (P.PH0, P.PH1), "letter": (P.GR0, P.GR1), "punct": (P.PU0, P.PU1)}
+TIERS = {"phone": (P.PH0, P.PH1), "letter": (P.GR0, P.GR1), "punct": (P.PU0, P.PU1), "music": (P.MU0, P.MU1)}
 F_S = 0.04
 
 

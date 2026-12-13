@@ -8,6 +8,8 @@ dialytika, final sigma), digits, punctuation and the word space. One vocabulary,
     tier "ph"  phones           (timed: onset + duration)
     tier "gr"  letters          (timed: onset + duration, from CTC alignment)
     tier "pu"  punctuation/space (instant events at word boundaries)
+    tier "mu"  music notes ♩ ♪ ♫ ♬ (Στεφ 14/12/2026; timed: onset = beat, duration = beat period, so the tempo
+               reaches the mind through the duration injection and the time RoPE): ♩ ♪ ♫ then ♬ repeated
 
 g2p(): rule-based Greek grapheme -> phoneme with, for every phone, the span of letters it came from.
 MIT license.
@@ -32,19 +34,23 @@ UPPER = "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩΆΈΉΊΌΎΏΪΫ"
 DIGITS = "0123456789"
 PUNCT = (".", ",", ";", "!", "·", ":", "«", "»", "\"", "'", "(", ")", "-", "–", "—", "…", " ")
 SPECIALS = ("<pad>", "<bos>", "<eos>", "<unk>", "<mask>")
+MUSIC = ("♩", "♪", "♫", "♬")      # appended after punctuation: ids 175-178; V 175 -> 179 (vocab_upgrade.py pads old checkpoints)
+V_OLD = 175
 
 TOKENS = list(SPECIALS) + [("^" if i else "") + p for p in PHONES for i in (1, 0)] \
-    + list(LOWER) + list(UPPER) + list(DIGITS) + list(PUNCT)
+    + list(LOWER) + list(UPPER) + list(DIGITS) + list(PUNCT) + list(MUSIC)
 ID = {t: i for i, t in enumerate(TOKENS)}
 V = len(TOKENS)
 N_SPECIAL = len(SPECIALS)
 PH0, PH1 = N_SPECIAL, N_SPECIAL + 2 * len(PHONES)                                   # phone id range
 GR0, GR1 = PH1, PH1 + len(LOWER) + len(UPPER) + len(DIGITS)                         # letters + digits
 PU0, PU1 = GR1, GR1 + len(PUNCT)
+MU0, MU1 = PU1, PU1 + len(MUSIC)
+assert MU0 == V_OLD and MU1 == V
 
 
 def tier_of(i: int) -> str:
-    return "sp" if i < PH0 else "ph" if i < PH1 else "gr" if i < GR1 else "pu"
+    return "sp" if i < PH0 else "ph" if i < PH1 else "gr" if i < GR1 else "pu" if i < PU1 else "mu"
 
 
 def phone_id(p: str, initial: bool) -> int:
@@ -200,7 +206,7 @@ def char_id(ch: str) -> int:
 
 
 if __name__ == "__main__":
-    print("V =", V, {"phones": PH1 - PH0, "letters+digits": GR1 - GR0, "punct": PU1 - PU0})
+    print("V =", V, {"phones": PH1 - PH0, "letters+digits": GR1 - GR0, "punct": PU1 - PU0, "music": MU1 - MU0})
     for s in ["Παππού, κάτι πετάει έξω!", "Γιατί τη λένε πεταλούδα;", "Η πεταλούδα αλλάζει χρώμα.",
               "παιδιά ήλιος χρονιά άγγελος ευχαριστώ αυγό ποιος μπαμπάς ντομάτα τσάι τζάμι κερί γέρος χέρι καΐκι"]:
         print(s)

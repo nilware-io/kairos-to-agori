@@ -81,22 +81,19 @@ N_NOTE = 4                                              # ♩ ♪ ♫ ♬ (music
 N_CODE = 2048
 
 
-class Mus(torch.nn.Module):
-    """per channel: perception hidden -> music-tier logits (blank + ♩ ♪ ♫ ♬)"""
+class Mus:
+    """the music tier of the ear (Canvas6Model.perc_mu: blank + ♩ ♪ ♫ ♬, ids P.MU0.. in the vocabulary)"""
 
-    def __init__(self, pd):
-        super().__init__()
-        self.h = torch.nn.ModuleList(torch.nn.Linear(pd, N_NOTE + 1) for _ in range(2))
+    @staticmethod
+    def logits(model, c):
+        return model._mu[c]
 
-    def logits(self, model, c):
-        h = self.h[c]
-        return h(model._perc[c][2].to(h.weight.dtype) if not torch.is_autocast_enabled() else model._perc[c][2])
-
-    def blank_loss(self, model, tl):
+    @staticmethod
+    def blank_loss(model, tl):
         """speech: the music tier stays blank (per frame)"""
         tot = 0
         for c in (0, 1):
-            lp = self.logits(model, c).float().log_softmax(-1)[..., 0]
+            lp = Mus.logits(model, c).float().log_softmax(-1)[..., 0]
             m = torch.arange(lp.shape[1], device=lp.device)[None] < tl[:, None]
             tot = tot - (lp * m).sum() / m.sum().clamp_min(1)
         return tot
@@ -387,19 +384,14 @@ def main():
     ck = torch.load(a.init, map_location="cpu", weights_only=False)
     cfg, mc = CanvasConfig(**ck["config"]), MindConfig(**ck["mind"])
     model = Canvas6Model(cfg, mc, silence_frame=ck["silence_frame"], silence_keys=ck["model"]["silence_keys"].numpy())
-    sd = dict(ck["model"])
-    w = sd.get("adapter.0.weight")
-    if w is not None and w.shape[1] != model.adapter[0].in_features:     # canvas5 adapter: insert ARPAbet columns (0)
-        from canvas4_model import N_GR, N_PH
-        from canvas6_model import N_AR
-        k = N_PH + 1 + N_GR + 1
-        sd["adapter.0.weight"] = torch.cat([w[:, :k], w.new_zeros(w.shape[0], N_AR), w[:, k:]], 1)
+    from vocab_upgrade import upgrade
+    sd = upgrade(dict(ck["model"]), model)        # canvas5 / canvas6-A -> vocabulary 179, adapter + ARPAbet + music
     missing, unexpected = model.load_state_dict(sd, strict=False)
     print("init", a.init, "new:", sorted({k.split(".")[0] for k in missing}), "unexpected:", unexpected[:5])
     start = 0
     if a.resume:
         rk = torch.load(a.resume, map_location="cpu", weights_only=False)
-        model.load_state_dict(rk["model"])
+        model.load_state_dict(upgrade(dict(rk["model"]), model))
         start = rk["step"] + 1
         print(f"resumed {a.resume} at step {rk['step']}")
     model = model.to(dev).train()
@@ -412,14 +404,7 @@ def main():
         pred = pred.to(dev).train()
     train_p = [q for n, q in model.named_parameters() if n.startswith(("perc", "adapter", "new_ch"))]
     train_p += list(pred.parameters()) if pred is not None else []
-    mus = None
-    if a.music:
-        mus = Mus(mc.perc_d)
-        src = rk if a.resume else ck
-        if src.get("mus") is not None:
-            mus.load_state_dict(src["mus"]); print("music tier loaded")
-        mus = mus.to(dev).train()
-        train_p += list(mus.parameters())
+    mus = Mus() if a.music else None
     trunk_p = [q for n, q in model.named_parameters() if n.startswith("trunk.")]
     for n, q in model.named_parameters():
         q.requires_grad_(n.startswith(("perc", "adapter", "new_ch", "trunk.")))
@@ -451,7 +436,7 @@ def main():
             sd = {"model": model.state_dict(), "config": cfg.to_dict(), "mind": mc.to_dict(), "arch": "canvas6",
                   "stage": stage, "step": step, "eval": ev_, "silence_frame": ck["silence_frame"],
                   "pred": pred.state_dict() if pred is not None else None, "pred_ks": pred.ks if pred is not None else None,
-                  "mus": mus.state_dict() if mus is not None else None, "mus_notes": "♩♪♫♬",
+                  "mus_notes": "♩♪♫♬",
                   "mus_note_edges": a.music_note_edges if mus is not None else None}
             torch.save(sd, out / "ckpt_last.pt")
             score = sum(ev_[k] for k in ("per_ph0", "per_ph1", "per_gr0", "per_gr1")) if a.greek else ev_["per0"] + ev_["per1"]

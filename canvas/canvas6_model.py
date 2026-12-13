@@ -20,6 +20,7 @@ from canvas4_model import N_GR, N_PH
 from canvas5_model import Canvas5Model, _u6
 
 N_AR = 143          # Υ6Φ vocabulary; class 0 = <pad> never occurs as a unit -> CTC blank
+N_MU = 5            # music tier: blank + ♩ ♪ ♫ ♬ (phonetics.MUSIC; stage E0, canvas/train_perc6.py --music)
 
 
 class Canvas6Model(Canvas5Model):
@@ -27,23 +28,28 @@ class Canvas6Model(Canvas5Model):
         super()._init()
         pd, d = self.mcfg.perc_d, self.mcfg.d
         self.perc_ar = nn.ModuleList(nn.Linear(pd, N_AR) for _ in range(2))
-        self.adapter = nn.Sequential(nn.Linear(N_PH + 1 + N_GR + 1 + N_AR + pd, d), nn.SiLU(), nn.Linear(d, d))
+        self.perc_mu = nn.ModuleList(nn.Linear(pd, N_MU) for _ in range(2))
+        for h in self.perc_mu:                        # starts blank: notes appear only after E0
+            nn.init.zeros_(h.weight); nn.init.zeros_(h.bias); h.bias.data[0] = 5.0
+        self.adapter = nn.Sequential(nn.Linear(N_PH + 1 + N_GR + 1 + N_AR + N_MU + pd, d), nn.SiLU(), nn.Linear(d, d))
         nn.init.zeros_(self.adapter[2].weight); nn.init.zeros_(self.adapter[2].bias)
 
     def mind_params(self):
-        return super().mind_params() + [p for n, p in self.named_parameters() if n.startswith("perc_ar")]
+        return super().mind_params() + [p for n, p in self.named_parameters() if n.startswith(("perc_ar", "perc_mu"))]
 
     def perceive(self, codes):
         out = super().perceive(codes)
         self._ar = [self.perc_ar[c](x) for c, (_, _, x) in enumerate(out)]
+        self._mu = [self.perc_mu[c](x) for c, (_, _, x) in enumerate(out)]
         self._perc = out
         return out
 
-    def perc_feats(self, c: int, perc=None, ar=None):
-        """(B, T, F) adapter input of channel c: symbol posteriors (Greek phones, letters, ARPAbet) + hidden"""
+    def perc_feats(self, c: int, perc=None, ar=None, mu=None):
+        """(B, T, F) adapter input of channel c: symbol posteriors (Greek phones, letters, ARPAbet, music) + hidden"""
         lph, lgr, hid = (perc or self._perc)[c]
-        a = (ar or self._ar)[c]
-        return torch.cat([lph.float().softmax(-1), lgr.float().softmax(-1), a.float().softmax(-1), hid.float()], -1)
+        a, m = (ar or self._ar)[c], (mu or self._mu)[c]
+        return torch.cat([lph.float().softmax(-1), lgr.float().softmax(-1), a.float().softmax(-1), m.float().softmax(-1),
+                          hid.float()], -1)
 
     def adapt(self, ev):
         perc = getattr(self, "_perc", None)

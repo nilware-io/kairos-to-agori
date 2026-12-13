@@ -164,7 +164,8 @@ def load(path, dev="cpu", half_round=True):
     ck = torch.load(path, map_location="cpu", weights_only=False)
     cfg, mc = CanvasConfig(**ck["config"]), MindConfig(**ck["mind"])
     m = (Canvas6Model if ck.get("arch") == "canvas6" else Canvas5Model)(cfg, mc, silence_frame=ck["silence_frame"], silence_keys=ck["model"]["silence_keys"].numpy())
-    m.load_state_dict(ck["model"], strict=False)
+    from vocab_upgrade import upgrade
+    m.load_state_dict(upgrade(dict(ck["model"]), m), strict=False)
     m = m.eval()
     if half_round:                                           # the browser gets f16 weights (buffers stay exact:
         with torch.no_grad():                                # rotary / φ frequencies, mu_z)

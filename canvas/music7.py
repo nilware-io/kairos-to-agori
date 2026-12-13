@@ -116,6 +116,22 @@ def note_class(t, edges=NOTE_EDGES, by="count"):
     return np.searchsorted(np.asarray(edges), t, side="right")
 
 
+def note_events(times, by="count", edges=NOTE_EDGES, dur=None):
+    """mind events for the music notes, in the vocabulary (P.MU0 + class): (tok, t0, t1) with t0 = the beat and
+    t1 = the next beat, so the event's duration is the beat period: the tempo reaches the mind through the Υ6Φ
+    duration injection and the time RoPE (the event becomes available at t1, as every heard event)."""
+    import phonetics as P
+    t = np.asarray(times, float)
+    if len(t) == 0:
+        return []
+    per = float(np.median(np.diff(t))) if len(t) > 1 else PERIOD
+    t1 = np.concatenate([t[1:], [t[-1] + per]])
+    if dur is not None:
+        t1 = np.minimum(t1, dur)
+    cls = note_class(t, edges, by)
+    return [(P.MU0 + int(k), float(a), float(b)) for k, a, b in zip(cls, t, t1)]
+
+
 def symbol_times(y, mode: str, dur: float, period: float = PERIOD, rng=None):
     if mode == "onset":
         return onsets(y)

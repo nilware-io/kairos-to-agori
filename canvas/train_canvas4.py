@@ -232,12 +232,13 @@ def main():
     else:
         model = Canvas4Model(cfg, mc, silence_frame=meta["silence_frame"], silence_keys=keys).to(dev)
     trunk_sd = {k: v.clone() for k, v in model.state_dict().items() if k.startswith("trunk.")}
-    missing, unexpected = model.load_state_dict(init["model"], strict=False)
+    from vocab_upgrade import upgrade
+    missing, unexpected = model.load_state_dict(upgrade(dict(init["model"]), model), strict=False)
     model.load_state_dict(trunk_sd, strict=False)              # the cortex checkpoint has no trunk
     if a.mind_init:
         mi = torch.load(a.mind_init, map_location="cpu", weights_only=False)["model"]
         pre = tuple(a.mind_init_keys.split(","))
-        take = {k: v for k, v in mi.items() if k.startswith(pre)}
+        take = {k: v for k, v in upgrade(dict(mi), model).items() if k.startswith(pre)}
         r = model.load_state_dict(take, strict=False)
         assert not r.unexpected_keys, r.unexpected_keys[:5]
         print(f"mind init {a.mind_init}: {len(take)} tensors ({a.mind_init_keys})")

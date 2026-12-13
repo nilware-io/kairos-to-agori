@@ -20,6 +20,7 @@ p.add_argument("--ckpt", default=str(ROOT / "runs/canvas5_r2/ckpt_best.pt"))
 p.add_argument("--out", default=str(Path(__file__).parent / "app/public/assets/canvas5"))
 a = p.parse_args()
 ck = torch.load(a.ckpt, map_location="cpu", weights_only=False)
+V_CK = ck["model"]["m_tok.weight"].shape[0]     # the checkpoint's vocabulary (175 before the music notes, 179 after)
 U = _u6()
 skip = ("tgt_self.", "trunk.gamma_head.", "trunk.delta_head.", "m_ch.", "m_dur.", "m_layers.", "m_norm.", "perc_ar.")
 out = {}
@@ -36,9 +37,9 @@ cfg = dict(ck["config"]); cfg["step"] = ck["step"]
 mc = dict(ck["mind"])
 cfg["mind"] = {
     **mc, "arch": ck.get("arch", "canvas5"),
-    "tokens": P.TOKENS, "V": P.V, "PH0": P.PH0, "GR0": P.GR0, "N_PH": N_PH, "N_GR": N_GR,
+    "tokens": P.TOKENS[:V_CK], "V": V_CK, "PH0": P.PH0, "GR0": P.GR0, "N_PH": N_PH, "N_GR": N_GR,
     "specials": {k: P.ID[k] for k in ("<pad>", "<bos>", "<eos>", "<unk>", "<mask>")},
-    "proxy": proxy_table().tolist(),
+    "proxy": proxy_table()[:V_CK].tolist(),
     "trunk": {"d": U.CFG["d"], "L": U.CFG["L"], "H": U.CFG["H"], "head_dim": U.HEAD_DIM, "n_idx": U.N_IDX,
               "time_periods": list(U.TIME_PERIODS), "phi_periods": list(U.PHI_PERIODS), "tau_scale": U.TAU_SCALE,
               "z_unit": U.Z_UNIT, "SPN": U.SPN, "PAD": U.PAD, "BOS_REAL": U.BOS_REAL, "ctx": U.CTX},
