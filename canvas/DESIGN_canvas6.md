@@ -54,3 +54,12 @@ The two paths are pretrained separately, then composed.
 - Metric: c0 cross-entropy with the mind minus c0 with the mind zeroed, on the same windows. Later: Whisper on the free-running output vs the intended text.
 
 **Composition** (stage B): perception from E2, trunk + readout + to_cortex from D. The dialogs then train the thought canvases (what to say and when) and the adapter that joins them.
+
+## After r6: the cortex learns the mind's outflows (decision 2026-12-14)
+
+- **r6:** cortex frozen; measure how much of the mind's intent reaches the voice (Whisper on the output vs the
+  intended phones; the outflow reader on self). Deploy to the browser if it passes the gate.
+- **r6b** (after the r6 deploy): LoRA on the cortex (canvas denoiser, depth transformer, gate; encoders frozen so the
+  ear does not move), low lr, canvas3-data replay, guards: speaking fraction near canvas3, Whisper CER, response
+  latency; stop and keep the previous checkpoint if the speaking fraction drops.
+- **r7** (after the r6 deploy): full joint training of cortex and mind, with more data and a stable mind.
