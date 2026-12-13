@@ -10,9 +10,10 @@ positions/paths stay inside the process.
 Symbols: music has no phones or letters. The symbol for music is "·" (the middle dot of our punctuation
 vocabulary, P.PUNCT[4]). It has two roles (Στεφ, 13/12/2026): the Greek ano teleia in text, and music.
 Where the "·" events sit is an option (--music_sym):
-  onset   (default) one "·" per detected onset (spectral flux, min gap MIN_GAP): rhythm in the symbol stream
+  period  (default; Στεφ 13/12/2026: "μάλλον περιοδικά η καλύτερη επιλογή") one "·" every --music_period s
+          (default PERIOD = 0.5 s), from a random phase per crop
+  onset   one "·" per detected onset (spectral flux, min gap MIN_GAP): rhythm in the symbol stream
   segment one "·" at the start of each music crop
-  period  one "·" every PERIOD s
 MIT license.
 """
 from __future__ import annotations
@@ -64,22 +65,23 @@ def onsets(y: np.ndarray, sr: int = SR, min_gap: float = MIN_GAP) -> np.ndarray:
     return np.array(out)
 
 
-def symbol_times(y, mode: str, dur: float):
+def symbol_times(y, mode: str, dur: float, period: float = PERIOD, rng=None):
     if mode == "onset":
         return onsets(y)
     if mode == "segment":
         return np.array([0.0])
     if mode == "period":
-        return np.arange(0, dur - 1e-6, PERIOD)
+        ph = float(rng.uniform(0, period)) if rng is not None else 0.0
+        return np.arange(ph, dur - 1e-6, period)
     raise ValueError(mode)
 
 
 class Music:
     """Random crops from A and B (minus B's frozen held-out part). split 'train' or 'val' (our own 2%)."""
 
-    def __init__(self, split: str, dur: float, mix=(("A", 0.85), ("B", 0.15)), sym="onset", seed=0):
+    def __init__(self, split: str, dur: float, mix=(("A", 0.85), ("B", 0.15)), sym="period", seed=0, period=PERIOD):
         A, D = _kairos()
-        self.dur, self.sym, self.split = dur, sym, split
+        self.dur, self.sym, self.split, self.period = dur, sym, split, period
         hold_B = D.load_holdout_B()
         self.colls, self.files, self.w = [], [], []
         stats = {}
@@ -110,21 +112,21 @@ class Music:
                 continue
             y *= 10 ** (rng.uniform(-6, 3) / 20)
             np.clip(y, -1, 1, out=y)
-            return y, symbol_times(y, self.sym, self.dur)
+            return y, symbol_times(y, self.sym, self.dur, self.period, rng)
         raise RuntimeError("no usable music crop in 20 tries")
 
 
 class MusicStream(torch.utils.data.IterableDataset):
     """Background decoding: yields lists of crops (one batch each). Each worker opens its own index."""
 
-    def __init__(self, split, dur, bs, sym, seed, mix):
-        self.a = (split, dur, sym, mix)
+    def __init__(self, split, dur, bs, sym, seed, mix, period=PERIOD):
+        self.a = (split, dur, sym, mix, period)
         self.bs, self.seed = bs, seed
 
     def __iter__(self):
         wi = torch.utils.data.get_worker_info()
-        split, dur, sym, mix = self.a
-        m = Music(split, dur, mix=mix, sym=sym)
+        split, dur, sym, mix, period = self.a
+        m = Music(split, dur, mix=mix, sym=sym, period=period)
         rng = np.random.default_rng([self.seed, wi.id if wi else 0])
         while True:
             yield [m.crop(rng) for _ in range(self.bs)]

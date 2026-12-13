@@ -8,7 +8,8 @@ utterance trains both channels' perception (heard other through enc_user, heard 
 
 Stage E0 (music pretraining of the ear, as KAIROS Υ7Α pretrains its cortex on the family archives): --music adds
 crops of A/B decoded on demand (canvas/music7.py), Mimi-encoded on the fly. On music the phone and ARPAbet tiers
-must stay blank and the letter tier emits "·" (music symbol, also the ano teleia) at the --music_sym events.
+must stay blank and the letter tier emits "·" (music symbol, also the ano teleia) at the --music_sym events
+(default: periodic, every --music_period s).
 --pred adds self-supervised prediction heads (as Υ7Α's 4/12/28 ms heads, here +1/+3/+7 frames = 40/120/280 ms):
 from the perception state at t, predict the Mimi codebook-0 token of frame t+k. They train on every batch.
 MIT license.
@@ -118,13 +119,13 @@ class MusicBatches:
         self.dur = (a.tmax // 2 + 1) * 0.08
         mix = music7.mix_arg(a.music)
         if n_fixed:                                       # val: fixed crops, decoded once
-            m = music7.Music(split, self.dur, mix=mix, sym=a.music_sym)
+            m = music7.Music(split, self.dur, mix=mix, sym=a.music_sym, period=a.music_period)
             rng = np.random.default_rng(1234)
             crops = [m.crop(rng) for _ in range(n_fixed)]
             self.fixed = [self.encode(crops[i: i + a.batch_size]) for i in range(0, n_fixed, a.batch_size)]
             self.stats = m.stats
         else:
-            ds = music7.MusicStream(split, self.dur, a.batch_size, a.music_sym, a.seed, mix)
+            ds = music7.MusicStream(split, self.dur, a.batch_size, a.music_sym, a.seed, mix, a.music_period)
             self.it = iter(torch.utils.data.DataLoader(ds, batch_size=None, num_workers=a.music_workers,
                                                        prefetch_factor=2, persistent_workers=True))
 
@@ -342,7 +343,8 @@ def main():
     p.add_argument("--replay", type=float, default=0.25, help="E2: fraction of steps on the English stage-A task")
     p.add_argument("--music", default="", help="E0: music sources and weights, e.g. A:0.85,B:0.15 (KAIROS Υ7Α archives)")
     p.add_argument("--music_frac", type=float, default=0.7, help="fraction of steps on music when --music")
-    p.add_argument("--music_sym", default="onset", choices=("onset", "segment", "period"), help='where "·" events sit')
+    p.add_argument("--music_sym", default="period", choices=("period", "onset", "segment"), help='where "·" events sit')
+    p.add_argument("--music_period", type=float, default=0.5, help='s between "·" events (--music_sym period)')
     p.add_argument("--music_workers", type=int, default=4)
     p.add_argument("--music_val", type=int, default=96, help="fixed val music crops")
     p.add_argument("--pred", default="1,3,7", help="future frames predicted from perception (\"\" = off)")
