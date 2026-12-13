@@ -17,6 +17,7 @@ export type MindJson = {
   d: number; heads: number; ffn: number; read_layers: number; perc_d: number; perc_layers: number; K: number;
   den_layers: number; mix: number; lat: number; lead: number;
   tokens: string[]; V: number; PH0: number; GR0: number; N_PH: number; N_GR: number;
+  arch?: string; N_AR?: number; N_MU?: number; MU0?: number;        // canvas6: ARPAbet + music (♩ ♪ ♫ ♬) tiers of the ear
   specials: Record<string, number>; proxy: number[]; m_sched: number[]; mrope_time_periods: number[];
   trunk: { d: number; L: number; H: number; head_dim: number; n_idx: number; time_periods: number[]; phi_periods: number[];
            tau_scale: number; z_unit: number; SPN: number; PAD: number; BOS_REAL: number; ctx: number };
@@ -24,7 +25,7 @@ export type MindJson = {
 export type MindOpts = { blankPen: number; gap: number; maskThr: number; thoughtThr: number };
 export type MindEvent = { tok: number; ch: number; t0: number; t1: number; av: number; feat?: Float32Array };
 
-const EMAX = 6;           // events per frame: 4 CTC streams (2 channels x 2 tiers) + 1 thought (+ <bos> again at frame 2)
+const EMAX = 8;           // events per frame: up to 6 CTC streams (2 channels x phones, letters, music) + 1 thought (+ <bos> again at frame 2)
 const R = 1024;           // trunk / readout / perception rings
 const TAU2 = 2 * Math.PI;
 const mod2pi = (x: number) => ((x % TAU2) + TAU2) % TAU2;
@@ -82,6 +83,7 @@ export class Canvas5Gpu {
   rb: Readback; prb: Readback;
   nEv = 0;              // events in the trunk
   F: number;            // adapter input width
+  nAr = 0; nMu = 0;     // canvas6 tiers (0 for canvas5)
 
   static async create(g: Gpu, t: Tensors, cfg: CanvasCfg & { mind: MindJson }, seed = 1, taps?: Taps) {
     const W = new Weights(g, t);
@@ -94,7 +96,8 @@ export class Canvas5Gpu {
     const mc = this.mc = c.mind;
     const tr = mc.trunk, d = tr.d, H = tr.H, hd = tr.head_dim, L = c.d_lat, K = mc.K, V = mc.V;
     this.fs = 0.08 / (c.rate ?? 1);
-    this.F = mc.N_PH + 1 + mc.N_GR + 1 + mc.perc_d;
+    this.nAr = mc.N_AR ?? 0; this.nMu = mc.N_MU ?? 0;
+    this.F = mc.N_PH + 1 + mc.N_GR + 1 + this.nAr + this.nMu + mc.perc_d;
     const host = (k: string) => Float32Array.from(W.raw(k).data as Float32Array);
     this.tokE = host("trunk.tok.weight"); this.newTok = host("new_tok.weight"); this.newCh = host("new_ch.weight");
     this.mTok = host("m_tok.weight"); this.tCh = host("t_ch.weight"); this.tSlot = host("t_slot.weight");
@@ -103,7 +106,7 @@ export class Canvas5Gpu {
     this.tf = Float64Array.from(tr.time_periods, (p) => TAU2 / p);
     this.mtf = Float64Array.from(mc.mrope_time_periods, (p) => TAU2 / p);
     this.omega = Float32Array.from(tr.phi_periods, (p) => Math.fround(TAU2 / p));
-    this.ctc = [0, 1].map(() => [new Ctc(mc.PH0), new Ctc(mc.GR0)]);
+    this.ctc = [0, 1].map(() => this.nMu ? [new Ctc(mc.PH0), new Ctc(mc.GR0), new Ctc(mc.MU0!)] : [new Ctc(mc.PH0), new Ctc(mc.GR0)]);
     this.est = new Int32Array(2 * K).fill(mc.specials["<mask>"]);
 
     this.cortex = new CanvasGpu(g, W, c, seed, taps);
@@ -233,6 +236,13 @@ export class Canvas5Gpu {
       T(pp, i18n("αντίληψη", "perception"), `perc${ch}.gr`, lgr, [mc.N_GR + 1], "vec", i18n(`CTC logits γραμμάτων/στίξης ${who} (0 = blank)`, `CTC letter/punctuation logits, ${who} (0 = blank)`));
       T(pp, i18n("αντίληψη", "perception"), `perc${ch}.hid`, hid, [pd], "vec", i18n(`κατάσταση αντίληψης ${who} (μπαίνει και στον adapter)`, `perception state, ${who} (also fed to the adapter)`));
       outs.push({ buf: lph }, { buf: lgr }, { buf: hid });
+      if (this.nMu) {                        // canvas6: ARPAbet (adapter input only) and music tiers
+        const lar = g.zeros(this.nAr), lmu = g.zeros(this.nMu);
+        linear(pp, hid, W.get(`perc_ar.${ch}.weight`), W.get(`perc_ar.${ch}.bias`), lar, 1, pd, this.nAr);
+        linear(pp, hid, W.get(`perc_mu.${ch}.weight`), W.get(`perc_mu.${ch}.bias`), lmu, 1, pd, this.nMu);
+        T(pp, i18n("αντίληψη", "perception"), `perc${ch}.mu`, lmu, [this.nMu], "vec", i18n(`CTC logits μουσικής ${who} (0 = blank, ♩ ♪ ♫ ♬)`, `CTC music logits, ${who} (0 = blank, ♩ ♪ ♫ ♬)`));
+        outs.push({ buf: lar }, { buf: lmu });
+      }
     });
     this.prb = new Readback(g, outs);
     taps?.register({ name: "mind.events", n: 4096, shape: [4096], dtype: "u32", view: "text", group: i18n("μυαλό (Υ6Φ)", "mind (Υ6Φ)"),
@@ -347,12 +357,21 @@ export class Canvas5Gpu {
       const j = t - 1, heard: MindEvent[] = [];
       const fe: Float32Array[] = [];
       for (let ch = 0; ch < 2; ch++) {
-        const lph = new Float32Array(pr[3 * ch]), lgr = new Float32Array(pr[3 * ch + 1]), hid = new Float32Array(pr[3 * ch + 2]);
+        const S = this.nMu ? 5 : 3;
+        const lph = new Float32Array(pr[S * ch]), lgr = new Float32Array(pr[S * ch + 1]), hid = new Float32Array(pr[S * ch + 2]);
         const ft = new Float32Array(this.F);
-        softmaxInto(lph, ft, 0); softmaxInto(lgr, ft, mc.N_PH + 1); ft.set(hid, mc.N_PH + 1 + mc.N_GR + 1);
+        const o0 = mc.N_PH + 1 + mc.N_GR + 1;
+        softmaxInto(lph, ft, 0); softmaxInto(lgr, ft, mc.N_PH + 1);
+        const tiers = [lph, lgr];
+        if (this.nMu) {
+          const lar = new Float32Array(pr[S * ch + 3]), lmu = new Float32Array(pr[S * ch + 4]);
+          softmaxInto(lar, ft, o0); softmaxInto(lmu, ft, o0 + this.nAr);
+          tiers.push(lmu);
+        }
+        ft.set(hid, o0 + this.nAr + this.nMu);
         fe.push(ft);
-        [lph, lgr].forEach((l, tier) => {
-          let y = 0, yv = l[0] - this.opts.blankPen;
+        tiers.forEach((l, tier) => {
+          let y = 0, yv = l[0] - (tier === 2 ? 0 : this.opts.blankPen);      // music: no blank penalty (trained blank on speech)
           for (let v = 1; v < l.length; v++) if (l[v] > yv) { yv = l[v]; y = v; }
           for (const [tk, t0, t1] of this.ctc[ch][tier].push(j, y, this.fs, this.opts.gap)) heard.push({ tok: tk, ch, t0, t1, av: now });
         });
@@ -384,7 +403,7 @@ export class Canvas5Gpu {
     const mc = this.mc;
     this.cortex.reset();
     this.t = 0; this.ev = []; this.avc = []; this.clock = []; this.unit = []; this.feats.clear(); this.shift = [0, 0];
-    this.ctc = [0, 1].map(() => [new Ctc(mc.PH0), new Ctc(mc.GR0)]);
+    this.ctc = [0, 1].map(() => this.nMu ? [new Ctc(mc.PH0), new Ctc(mc.GR0), new Ctc(mc.MU0!)] : [new Ctc(mc.PH0), new Ctc(mc.GR0)]);
     this.est.fill(mc.specials["<mask>"]);
     this.pending = [{ tok: mc.specials["<bos>"], ch: 0, t0: 0, t1: 0, av: -1 }];
   }

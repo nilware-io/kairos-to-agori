@@ -376,6 +376,9 @@ def main():
     p.add_argument("--music_val", type=int, default=96, help="fixed val music crops")
     p.add_argument("--pred", default="1,3,7", help="future frames predicted from perception (\"\" = off)")
     p.add_argument("--w_pred", type=float, default=0.3)
+    p.add_argument("--cortex", default=str(ROOT / "runs/canvas3_r2/ckpt_best.pt"),
+                   help="take the auditory cortex (all non-mind tensors, encoders included) from this checkpoint, so the ear "
+                        "learns on the cortex that stage B keeps frozen (canvas5-based inits carry a slightly fine-tuned cortex); \"\" = keep")
     p.add_argument("--resume", default="", help="continue from a checkpoint of this script (model + step; fresh optimizer moments)")
     a = p.parse_args()
     dev = "cuda"
@@ -386,6 +389,14 @@ def main():
     model = Canvas6Model(cfg, mc, silence_frame=ck["silence_frame"], silence_keys=ck["model"]["silence_keys"].numpy())
     from vocab_upgrade import upgrade
     sd = upgrade(dict(ck["model"]), model)        # canvas5 / canvas6-A -> vocabulary 179, adapter + ARPAbet + music
+    if a.cortex:
+        cx = torch.load(a.cortex, map_location="cpu", weights_only=False)
+        mind = ("perc", "m_", "r_", "to_cortex", "t_", "trunk.", "new_", "adapter.")
+        n = 0
+        for k, v in cx["model"].items():
+            if not k.startswith(mind) and k in sd and sd[k].shape == v.shape:
+                sd[k] = v; n += 1
+        print(f"cortex from {a.cortex}: {n} tensors")
     missing, unexpected = model.load_state_dict(sd, strict=False)
     print("init", a.init, "new:", sorted({k.split(".")[0] for k in missing}), "unexpected:", unexpected[:5])
     start = 0

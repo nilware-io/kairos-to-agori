@@ -16,13 +16,14 @@ import { flush, tel } from "./telemetry.ts";
 
 type ModelInfo = { label: string; desc: () => string; gate: boolean; defaultThr: number; rate?: number };
 export const MODELS: Record<ModelId, ModelInfo> = {
+  r6pre0: { label: "to-agori-r6-pre0", desc: () => L("προεπισκόπηση του r6: το αυτί του r6 (ελληνικά + αγγλικά + μουσική ♩ ♪ ♫ ♬, στο μέσο της προεκπαίδευσης με μουσική) και ο νους, πάνω στη φωνή του canvas3· ο νους ακόμα δεν οδηγεί τη φωνή — μόνο WebGPU", "r6 preview: the r6 ear (Greek + English + music ♩ ♪ ♫ ♬, midway through music pretraining) and the mind, on the canvas3 voice; the mind does not drive the voice yet — WebGPU only"), gate: true, defaultThr: 0.4, rate: 2 },
   canvas5: { label: "canvas5", desc: () => L("καμβάς canvas3 + φωνητικό μυαλό (κορμός Υ6Φ, εσωτερικές σκέψεις), καρέ 40 ms — μόνο WebGPU", "canvas3 canvas + phonetic mind (Υ6Φ trunk, inner thoughts), 40 ms frames — WebGPU only"), gate: true, defaultThr: 0.01, rate: 2 },
   canvas3: { label: "canvas3", desc: () => L("καμβάς με χρόνο, καρέ 40 ms (πολυφασικό Mimi ×2) — μόνο WebGPU", "canvas with time, 40 ms frames (polyphase Mimi ×2) — WebGPU only"), gate: true, defaultThr: 0.4, rate: 2 },
   canvas2: { label: "canvas2", desc: () => L("καμβάς, fine-tune σε παιδικούς διαλόγους (24.6M)", "canvas, fine-tuned on child dialogs (24.6M)"), gate: true, defaultThr: 0.4 },
   canvas1: { label: "canvas1", desc: () => L("καμβάς, βασικό (24.6M)", "canvas, base (24.6M)"), gate: true, defaultThr: 0.5 },
   poc1: { label: "poc1", desc: () => L("RQ-Transformer (68.7M), μοντέλο μόνο σε WASM", "RQ-Transformer (68.7M), model stage WASM only"), gate: false, defaultThr: 0.5 },
 };
-const MODEL_ORDER: ModelId[] = ["canvas5", "canvas3", "canvas2", "canvas1", "poc1"];
+const MODEL_ORDER: ModelId[] = ["r6pre0", "canvas5", "canvas3", "canvas2", "canvas1", "poc1"];
 const hasGpu = typeof navigator !== "undefined" && !!(navigator as any).gpu;
 
 /** a decision is an option with a default: persisted settings */
@@ -432,7 +433,7 @@ export default function App({ langSet, setLangSet }: { langSet: LangSetting; set
           </Stack></CardContent></Card>
 
           {canvasNow.mind && <Card variant="outlined"><CardContent><Stack spacing={1}>
-            <Typography variant="subtitle2">{L("Μυαλό (canvas5)", "Mind (canvas5)")}</Typography>
+            <Typography variant="subtitle2">{L(`Μυαλό (${MODELS[model].label})`, `Mind (${MODELS[model].label})`)}</Typography>
             <MindRow label={L("ακούει τον άλλο", "hears the other")} text={heardLog.current.other.join(" ")} />
             <MindRow label={L("ακούει τον εαυτό", "hears itself")} text={heardLog.current.self.join(" ")} />
             <MindRow label={L("περιμένει (άλλος)", "expects (other)")} text={canvasNow.mind.other.join(" ")} />
