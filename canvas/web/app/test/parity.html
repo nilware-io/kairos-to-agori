@@ -1,0 +1,5 @@
+<!doctype html><html><body><pre id="o">parity…</pre><script type="module">
+const w = new Worker(new URL("./parity.ts", import.meta.url), { type: "module" });
+w.postMessage(location.search);
+w.onmessage = (e) => { document.getElementById("o").textContent += "\n" + JSON.stringify(e.data); };
+</script></body></html>

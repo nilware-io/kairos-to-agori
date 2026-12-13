@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="el">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kairos-lite · καμβάς του μέλλοντος (WASM)</title>
+<style>
+  :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6e6e73; --bg: #fafafa; --card: #fff; --line: #e3e3e6; --accent: #2f6fde; --ok: #1f9d55; --bad: #d33; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #ececf0; --muted: #9a9aa2; --bg: #141416; --card: #1e1e22; --line: #2e2e34; } }
+  body { margin: 0; font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); }
+  main { max-width: 760px; margin: 0 auto; padding: 28px 20px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 22px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; margin-bottom: 14px; }
+  button { font: inherit; padding: 10px 22px; border-radius: 9px; border: 0; background: var(--accent); color: #fff; cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.stop { background: var(--bad); }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  #status { color: var(--muted); }
+  .bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 6px; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  td, th { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); }
+  label { display: flex; gap: 8px; align-items: center; }
+  input[type=range] { width: 140px; }
+  .meters { display: grid; grid-template-columns: 70px 1fr 64px; gap: 8px 10px; align-items: center; }
+  .meter { position: relative; height: 14px; background: var(--line); border-radius: 4px; overflow: hidden; }
+  .meter > div { position: absolute; left: 0; top: 0; bottom: 0; width: 0; }
+  .meter .raw { background: var(--muted); opacity: .35; }
+  .meter .lvl { background: var(--ok); }
+  .meter .lvl.gated { background: var(--muted); opacity: .6; }
+  .meter .mark { width: 2px; background: var(--bad); display: none; }
+  .db { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 13px; text-align: right; }
+  small { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>kairos-lite · καμβάς του μέλλοντος</h1>
+  <p class="sub">Ελληνικό full-duplex φωνητικό μοντέλο, μόνο ήχος, στον browser (WASM, CPU). Σκέφτεται το μέλλον
+    (80 ms … 10 s) σε κρυφό καμβά με διάχυση και μιλά μόνο όταν η πύλη αποφασίσει. 25M παράμετροι.</p>
+
+  <div class="card">
+    <div class="row">
+      <button id="start" disabled>Φόρτωση…</button>
+      <span id="status">Κατέβασμα μοντέλων (~230 MB, μία φορά)…</span>
+    </div>
+    <div class="bar"><div id="prog"></div></div>
+  </div>
+
+  <div class="card">
+    <div class="meters">
+      <span>Εσύ</span>
+      <div class="meter"><div class="raw" id="mRaw"></div><div class="lvl" id="mUser"></div><div class="mark" id="mGate"></div></div>
+      <span class="db" id="dUser">–</span>
+      <span>Μοντέλο</span>
+      <div class="meter"><div class="lvl" id="mModel"></div></div>
+      <span class="db" id="dModel">–</span>
+    </div>
+    <p><small>Γκρι αχνό: μικρόφωνο όπως έρχεται. Πράσινο: ό,τι ακούει το μοντέλο (μετά από mic gain και gate·
+      γκρίζει όταν το gate είναι κλειστό). Κόκκινη γραμμή: κατώφλι gate. Κλίμακα −80…0 dBFS.</small></p>
+    <div class="row">
+      <label>mic gain <input id="inGain" type="range" min="-12" max="24" step="1" value="0"><span id="inGainV">0 dB</span></label>
+      <label>noise gate <input id="gate" type="range" min="-80" max="-20" step="1" value="-80"><span id="gateV">off</span></label>
+      <label>ένταση εξόδου <input id="vol" type="range" min="0" max="2" step="0.05" value="1"><span id="volV">100%</span></label>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="meters">
+      <span>Πύλη</span>
+      <div class="meter"><div class="lvl gated" id="mSpeak"></div></div>
+      <span class="db" id="dSpeak">–</span>
+      <span>Έκπληξη</span>
+      <div class="meter"><div class="lvl" id="mSurp" style="background:#d98e04"></div></div>
+      <span class="db" id="dSurp">–</span>
+    </div>
+    <canvas id="chart" width="720" height="90" style="width:100%;height:90px;margin-top:8px"></canvas>
+    <p><small><b style="color:var(--accent)">Μπλε</b>: πιθανότητα να μιλήσει τώρα (κοντινή θέση «εαυτού»).
+      <b style="color:#d98e04">Πορτοκαλί</b>: έκπληξη, πόσο απείχε η πρόβλεψη του επόμενου καρέ σου από ό,τι άκουσε.
+      Τελευταία 10 s. Ενεργές θέσεις καμβά: <span id="nSlots">–</span>.</small></p>
+    <div class="row">
+      <label>κατώφλι πύλης <input id="gthr" type="range" min="0.05" max="0.95" step="0.05" value="0.5"><span id="gthrV">0.50</span></label>
+    </div>
+  </div>
+
+  <div class="card">
+    <table>
+      <thead><tr><th>Στάδιο</th><th>ms / frame (μέσος)</th><th>p95</th><th>ουρά</th><th>απορρίψεις</th></tr></thead>
+      <tbody>
+        <tr><td>Mimi encode</td><td id="s-encode-mean">–</td><td id="s-encode-p95">–</td><td id="s-encode-q">–</td><td id="s-encode-d">–</td></tr>
+        <tr><td>Μοντέλο</td><td id="s-model-mean">–</td><td id="s-model-p95">–</td><td id="s-model-q">–</td><td id="s-model-d">–</td></tr>
+        <tr><td>Mimi decode</td><td id="s-decode-mean">–</td><td id="s-decode-p95">–</td><td id="s-decode-q">–</td><td id="s-decode-d">–</td></tr>
+      </tbody>
+    </table>
+    <p><small>Όριο realtime: 80 ms ανά στάδιο (τα τρία τρέχουν παράλληλα). Playback: <span id="play">–</span></small></p>
+  </div>
+
+  <div class="card row">
+    <label>temp c0 <input id="temp" type="range" min="0" max="1.2" step="0.05" value="0.8"><span id="tempV">0.8</span></label>
+    <label>temp acoustic <input id="tempAc" type="range" min="0" max="1.2" step="0.05" value="0.7"><span id="tempAcV">0.7</span></label>
+    <label><input id="aec" type="checkbox" checked> echo cancellation (για ηχεία)</label>
+    <button id="bench" disabled>Speed test</button>
+    <button id="sample" disabled>Δοκιμή με δείγμα</button>
+  </div>
+
+  <p><small>Μοντέλο: <span id="ckpt">–</span>. Codec: kyutai Mimi (12 codebooks). Φωνή μοντέλου από συνθετικά δεδομένα
+    Piper el_GR “joy” (CC BY-NC 4.0) — μόνο για μη εμπορική χρήση. Καλύτερα σε Chrome/Edge με ακουστικά.</small></p>
+</main>
+<script type="module" src="main.js?v=c1"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+# torch for RTX 50xx (Blackwell) needs CUDA 12.8+ wheels:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu128
+torch>=2.7
+numpy
+scipy
+soundfile>=0.12
+transformers>=4.46   # MimiModel, VitsModel (mms-tts-ell)
+edge-tts
+piper-tts            # piper: voices, e.g. el_GR-joy-medium (Efso/joy-greek-tts on HF, gated)
+# infer_live.py
+sounddevice          # Linux: needs libportaudio2; on WSL2 audio goes through WSLg PulseAudio
+huggingface_hub
+moshi                # streaming Mimi; if pip tries to replace your cu128 torch, use --no-deps

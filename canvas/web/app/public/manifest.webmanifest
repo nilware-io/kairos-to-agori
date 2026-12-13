@@ -1,0 +1,21 @@
+{
+  "name": "Καιρός · το αγόρι",
+  "short_name": "Το αγόρι",
+  "description": "Ένα παιδί που ακούει και μιλάει ταυτόχρονα: full-duplex φωνή στα ελληνικά, ολόκληρη στον browser (WebGPU). / A child that listens and talks at the same time: full-duplex Greek voice, entirely in the browser.",
+  "lang": "el",
+  "dir": "ltr",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#141a33",
+  "theme_color": "#141a33",
+  "categories": ["education", "entertainment"],
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
