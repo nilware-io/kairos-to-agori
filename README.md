@@ -1,6 +1,6 @@
 # Καιρός · to-agori
 
-**A child that listens and talks at the same time.** to-agori ("the boy") is a small full-duplex voice model for Greek, from the project Kairos. It works on audio only, with no text in between, and runs entirely in the browser on WebGPU.
+**A child that listens and talks at the same time.** to-agori ("the boy") is **the first model of [KAIROS](https://github.com/nilware-io/kairos)** (design version Ο5δ): a small full-duplex voice model for Greek. It works on audio only, with no text in between, and runs entirely in the browser on WebGPU.
 
 <p align="center"><img src="docs/screenshot.png" width="300" alt="to-agori running as a PWA on an iPhone"></p>
 
@@ -19,6 +19,6 @@
 | `canvas/web/engine` | WASM engine (Rust / candle) |
 | `gen_v2/`, `tts_eval/` | dialog generation and TTS evaluation |
 
-Data, checkpoints and weights are not in the repository.
+Data, checkpoints and weights are not in the repository. Design docs (ΚΑΙΡΟΣ Ο5δ) and the model page: [wiki](https://github.com/nilware-io/kairos-to-agori/wiki).
 
 MIT © 2026 nilware.io. Mimi: Kyutai, CC-BY 4.0.
