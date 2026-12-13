@@ -11,8 +11,13 @@ Symbols: music has no phones or letters. Music has its own four symbols (Στε�
 "·"): ♩ (U+2669), ♪ (U+266A), ♫ (U+266B), ♬ (U+266C), chosen by how long the music has lasted so far (as the ear
 heard it: from the start of the crop), and emitted repeatedly. Class k of an event at time t (s):
 k = number of NOTE_EDGES <= t, i.e. by default ♩ [0, 1) s, ♪ [1, 3), ♫ [3, 8), ♬ >= 8 s (--music_note_edges).
+Which note (--music_note_by): count (default, Στεφ 14/12: "short, longer, long, long, ..."): ♩ ♪ ♫ then ♬ repeated;
+or time: by the edges above.
 Where the events sit is an option (--music_sym):
-  period  (default; Στεφ 13/12/2026: "μάλλον περιοδικά η καλύτερη επιλογή") one note every --music_period s
+  beat    (default, Στεφ 14/12: "based on the beat velocity and musical speed, approximately if plausible") on the
+          beats of the tempo estimated per crop (onset-strength autocorrelation, 60-200 bpm, prior 120); crops without
+          a clear tempo fall back to period
+  period  (Στεφ 13/12/2026: "μάλλον περιοδικά η καλύτερη επιλογή") one note every --music_period s
           (default PERIOD = 0.5 s), from a random phase per crop
   onset   one note per detected onset (spectral flux, min gap MIN_GAP): rhythm in the symbol stream
   segment one note at the start of each music crop
@@ -47,15 +52,48 @@ def _kairos():
     return A, D
 
 
+def flux(y: np.ndarray, n: int = 1024) -> np.ndarray:
+    """onset strength per HOP (10 ms): half-wave rectified log-spectral flux"""
+    fr = np.lib.stride_tricks.sliding_window_view(y, n)[::HOP] * np.hanning(n)
+    S = np.log1p(100 * np.abs(np.fft.rfft(fr, axis=-1)))
+    fl = np.maximum(S[1:] - S[:-1], 0).sum(-1)
+    return np.concatenate([[0], fl])
+
+
+BPM_LO, BPM_HI, BPM_PRIOR, BEAT_CONF = 60.0, 200.0, 120.0, 0.15
+
+
+def beats(y: np.ndarray, sr: int = SR):
+    """Beat times (s) from the tempo of the crop: autocorrelation of the onset strength over 60-200 bpm with a
+    log-normal prior around 120 bpm (octave errors), then the comb phase with the most onset strength.
+    -> (times, bpm, confidence); times is None when the tempo is not clear (confidence < BEAT_CONF)."""
+    n = 1024
+    if len(y) < n + 4 * sr:
+        return None, 0.0, 0.0
+    fl = flux(y, n)
+    e = fl - fl.mean()
+    ac = np.correlate(e, e, "full")[len(e) - 1:]
+    ac = ac / (ac[0] + 1e-9)
+    fps = sr / HOP
+    lags = np.arange(int(fps * 60 / BPM_HI), int(fps * 60 / BPM_LO) + 1)
+    bpm = 60 * fps / lags
+    w = np.exp(-0.5 * (np.log2(bpm / BPM_PRIOR) / 0.9) ** 2)
+    k = int(np.argmax(ac[lags] * w))
+    lag, conf = int(lags[k]), float(ac[lags[k]])
+    if conf < BEAT_CONF:
+        return None, float(bpm[k]), conf
+    score = [fl[ph::lag].sum() / max(1, len(fl[ph::lag])) for ph in range(lag)]
+    ph = int(np.argmax(score))
+    t = (np.arange(ph, len(fl), lag) * HOP + n / 2) / sr
+    return t, float(bpm[k]), conf
+
+
 def onsets(y: np.ndarray, sr: int = SR, min_gap: float = MIN_GAP) -> np.ndarray:
     """Onset times (s) of mono y: half-wave rectified log-spectral flux, adaptive median threshold, peak picking."""
     n = 1024
     if len(y) < n + HOP:
         return np.zeros(0)
-    fr = np.lib.stride_tricks.sliding_window_view(y, n)[::HOP] * np.hanning(n)
-    S = np.log1p(100 * np.abs(np.fft.rfft(fr, axis=-1)))
-    fl = np.maximum(S[1:] - S[:-1], 0).sum(-1)
-    fl = np.concatenate([[0], fl])
+    fl = flux(y, n)
     k = 25
     pad = np.pad(fl, (k, k), mode="edge")
     med = np.median(np.lib.stride_tricks.sliding_window_view(pad, 2 * k + 1), -1)[: len(fl)]
@@ -69,9 +107,13 @@ def onsets(y: np.ndarray, sr: int = SR, min_gap: float = MIN_GAP) -> np.ndarray:
     return np.array(out)
 
 
-def note_class(t, edges=NOTE_EDGES):
-    """0..3 = ♩ ♪ ♫ ♬ for events at times t (s of music heard so far)"""
-    return np.searchsorted(np.asarray(edges), np.asarray(t), side="right")
+def note_class(t, edges=NOTE_EDGES, by="count"):
+    """0..3 = ♩ ♪ ♫ ♬ for events at times t. by="count" (default, Στεφ 14/12: "short, longer, long, long, ..."):
+    1st event ♩, 2nd ♪, 3rd ♫, then ♬ repeated; by="time": by s of music heard so far (edges)."""
+    t = np.asarray(t)
+    if by == "count":
+        return np.minimum(np.arange(len(t)), 3)
+    return np.searchsorted(np.asarray(edges), t, side="right")
 
 
 def symbol_times(y, mode: str, dur: float, period: float = PERIOD, rng=None):
@@ -79,6 +121,11 @@ def symbol_times(y, mode: str, dur: float, period: float = PERIOD, rng=None):
         return onsets(y)
     if mode == "segment":
         return np.array([0.0])
+    if mode == "beat":                          # on the beat of the estimated tempo; periodic if no clear tempo
+        t, _, _ = beats(y)
+        if t is not None:
+            return t[t < dur]
+        mode = "period"
     if mode == "period":
         ph = float(rng.uniform(0, period)) if rng is not None else 0.0
         return np.arange(ph, dur - 1e-6, period)
@@ -88,7 +135,7 @@ def symbol_times(y, mode: str, dur: float, period: float = PERIOD, rng=None):
 class Music:
     """Random crops from A and B (minus B's frozen held-out part). split 'train' or 'val' (our own 2%)."""
 
-    def __init__(self, split: str, dur: float, mix=(("A", 0.85), ("B", 0.15)), sym="period", seed=0, period=PERIOD):
+    def __init__(self, split: str, dur: float, mix=(("A", 0.85), ("B", 0.15)), sym="beat", seed=0, period=PERIOD):
         A, D = _kairos()
         self.dur, self.sym, self.split, self.period = dur, sym, split, period
         hold_B = D.load_holdout_B()
@@ -155,12 +202,13 @@ def sha_short(b: bytes) -> str:
 
 if __name__ == "__main__":       # smoke: aggregate counts only
     m = Music("train", 15.0)
-    v = Music("val", 15.0)
-    print(json.dumps({"train": m.stats, "val": v.stats}))
-    import time
-    t = time.time()
-    n = []
-    for _ in range(8):
-        y, ts = m.crop()
-        n.append(len(ts) / 15.0)
-    print(f"8 crops in {time.time() - t:.2f}s; notes per s: {np.round(n, 1).tolist()}")
+    print(json.dumps({"train": m.stats}))
+    rng = np.random.default_rng(7)
+    out = []
+    for _ in range(40):
+        m.sym = "period"
+        y, _ = m.crop(rng)
+        t, bpm, conf = beats(y)
+        out.append((round(bpm), round(conf, 2), t is not None))
+    print("bpm, confidence, used:", out)
+    print(f"clear tempo in {sum(o[2] for o in out)}/40 crops")

@@ -9,7 +9,7 @@ utterance trains both channels' perception (heard other through enc_user, heard 
 Stage E0 (music pretraining of the ear, as KAIROS Υ7Α pretrains its cortex on the family archives): --music adds
 crops of A/B decoded on demand (canvas/music7.py), Mimi-encoded on the fly. On music the phone and ARPAbet tiers
 and the letter tier must stay blank; a new music tier (Mus, blank + ♩ ♪ ♫ ♬) emits a note at every --music_sym event
-(default: periodic, every --music_period s), its class set by how long the music has lasted (music7.NOTE_EDGES).
+(default: on the beats of the estimated tempo), its class ♩ ♪ ♫ then ♬ repeated (or by time, music7.NOTE_EDGES).
 On speech batches the music tier must stay blank.
 --pred adds self-supervised prediction heads (as Υ7Α's 4/12/28 ms heads, here +1/+3/+7 frames = 40/120/280 ms):
 from the perception state at t, predict the Mimi codebook-0 token of frame t+k. They train on every batch.
@@ -140,6 +140,7 @@ class MusicBatches:
         self.mimi = prepare_data.MimiCodec(dev)
         self.dur = (a.tmax // 2 + 1) * 0.08
         self.edges = tuple(float(v) for v in a.music_note_edges.split(","))
+        self.by = a.music_note_by
         self.nc = music7.note_class
         mix = music7.mix_arg(a.music)
         if n_fixed:                                       # val: fixed crops, decoded once
@@ -164,7 +165,7 @@ class MusicBatches:
         tg, ln = np.zeros((B, n), np.int64), np.zeros(B, np.int64)
         for b, c in enumerate(crops):
             ts = c[1][c[1] < T * 0.04]
-            tg[b, : len(ts)] = self.nc(ts, self.edges) + 1; ln[b] = len(ts)
+            tg[b, : len(ts)] = self.nc(ts, self.edges, self.by) + 1; ln[b] = len(ts)
         t = lambda z: torch.from_numpy(z).to(self.dev)  # noqa: E731
         return t(x), t(tl), t(tg), t(ln)
 
@@ -370,9 +371,10 @@ def main():
     p.add_argument("--replay", type=float, default=0.25, help="E2: fraction of steps on the English stage-A task")
     p.add_argument("--music", default="", help="E0: music sources and weights, e.g. A:0.85,B:0.15 (KAIROS Υ7Α archives)")
     p.add_argument("--music_frac", type=float, default=0.7, help="fraction of steps on music when --music")
-    p.add_argument("--music_sym", default="period", choices=("period", "onset", "segment"), help="where note events sit")
+    p.add_argument("--music_sym", default="beat", choices=("beat", "period", "onset", "segment"), help="where note events sit")
     p.add_argument("--music_period", type=float, default=0.5, help="s between note events (--music_sym period)")
-    p.add_argument("--music_note_edges", default="1,3,8", help="s of music heard so far: ♩ | ♪ | ♫ | ♬")
+    p.add_argument("--music_note_by", default="count", choices=("count", "time"), help="♩ ♪ ♫ then ♬ repeated (count) or by --music_note_edges (time)")
+    p.add_argument("--music_note_edges", default="1,3,8", help="time mode: s of music heard so far: ♩ | ♪ | ♫ | ♬")
     p.add_argument("--music_workers", type=int, default=4)
     p.add_argument("--music_val", type=int, default=96, help="fixed val music crops")
     p.add_argument("--pred", default="1,3,7", help="future frames predicted from perception (\"\" = off)")
