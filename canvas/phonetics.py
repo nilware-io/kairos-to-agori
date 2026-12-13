@@ -32,7 +32,7 @@ PHONES = tuple([v + s for v in VOWELS for s in "01"] + list(CONSONANTS))        
 LOWER = "αβγδεζηθικλμνξοπρστυφχψωςάέήίόύώϊϋΐΰ"
 UPPER = "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩΆΈΉΊΌΎΏΪΫ"
 DIGITS = "0123456789"
-PUNCT = (".", ",", ";", "!", "·", ":", "«", "»", "\"", "'", "(", ")", "-", "–", "—", "…", " ")
+PUNCT = (".", ",", ";", "!", "\u0387", ":", "«", "»", "\"", "'", "(", ")", "-", "–", "—", "…", " ")
 SPECIALS = ("<pad>", "<bos>", "<eos>", "<unk>", "<mask>")
 MUSIC = ("♩", "♪", "♫", "♬")      # appended after punctuation: ids 175-178; V 175 -> 179 (vocab_upgrade.py pads old checkpoints)
 V_OLD = 175
@@ -40,6 +40,11 @@ V_OLD = 175
 TOKENS = list(SPECIALS) + [("^" if i else "") + p for p in PHONES for i in (1, 0)] \
     + list(LOWER) + list(UPPER) + list(DIGITS) + list(PUNCT) + list(MUSIC)
 ID = {t: i for i, t in enumerate(TOKENS)}
+# the άνω τελεία is the Greek one, U+0387 (shown as such); NFC folds it into the middle dot U+00B7, which maps to the same id.
+# Besides punctuation it marks silence: one every 0.5 s of silence (silence.py), in the ear, the mind's inflows,
+# outflows and inner state.
+ANO = ID["\u0387"]
+ID["\u00b7"] = ANO
 V = len(TOKENS)
 N_SPECIAL = len(SPECIALS)
 PH0, PH1 = N_SPECIAL, N_SPECIAL + 2 * len(PHONES)                                   # phone id range

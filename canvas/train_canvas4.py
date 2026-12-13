@@ -25,7 +25,8 @@ import torch
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(HERE))
-import phonetics as P  # noqa: E402
+import phonetics as P
+import silence  # noqa: E402
 from canvas4_model import Canvas4Model, MindConfig, mind_param_report  # noqa: E402
 from canvas_model import FRAME_S, CanvasConfig  # noqa: E402
 from train import open_split  # noqa: E402  (poc1 helper, unchanged)
@@ -67,7 +68,12 @@ class EventWindows:
             a = a[(a[:, 2] >= lo) & (a[:, 3] <= hi)].copy()
             a[:, 2:] += (s["offset"] - s["start"]) * self.f
             out.append(a)
-        return np.concatenate(out) if out else np.zeros((0, 4))
+        a = np.concatenate(out) if out else np.zeros((0, 4))
+        # silence: άνω τελεία per channel (heard, thoughts, expected / intended state, ear CTC: silence.py)
+        sil = [np.array([[c, *d] for d in silence.cdots(a[a[:, 0] == c][:, 2:4].tolist(), 0.0, self.W * self.f)],
+                        np.float64).reshape(-1, 4) for c in (0, 1)]
+        a = np.concatenate([a, *sil])
+        return a[np.argsort(a[:, 2], kind="stable")]
 
     def batch(self, ws, dev):
         mc = self.mc
@@ -180,6 +186,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--data_dir", default=str(ROOT / "data_v3_r2"))
     p.add_argument("--align_dir", default=str(ROOT / "data_v4_align"))
+    silence.add_args(p)
     p.add_argument("--init", default=str(ROOT / "runs/canvas3_r2/ckpt_best.pt"))
     p.add_argument("--out_dir", default=str(ROOT / "runs/canvas4_r2"))
     p.add_argument("--batch_size", type=int, default=6)
@@ -202,10 +209,12 @@ def main():
     p.add_argument("--freeze_trunk", type=int, default=0, help="canvas5: keep the trunk frozen for the first N steps")
     p.add_argument("--mind_init", default="", help="canvas6: stage-A checkpoint (perception, adapter, trunk, new_*)")
     p.add_argument("--mind_init_keys", default="perc,adapter.,trunk.,new_", help="canvas6: key prefixes taken from --mind_init")
+    p.add_argument("--freeze_ear", type=int, default=0, help="1: the ear (perc*: Greek, English, music tiers) stays as initialised")
     p.add_argument("--freeze_cortex", type=int, default=0, help="1: the canvas3 cortex stays fixed (only the mind and to_cortex train)")
     for k, v in MindConfig().to_dict().items():
         p.add_argument(f"--m_{k}" if not k.startswith("m_") else f"--{k}", type=type(v), default=None)
     a = p.parse_args()
+    silence.configure(a)
 
     dev = torch.device("cuda")
     torch.manual_seed(0)
@@ -263,6 +272,11 @@ def main():
             if n not in mind_names:
                 q.requires_grad_(False)
         print(f"cortex frozen: {sum(q.numel() for q in model.parameters() if not q.requires_grad) / 1e6:.2f}M fixed")
+    if a.freeze_ear:
+        for n, q in model.named_parameters():
+            if n.startswith("perc"):
+                q.requires_grad_(False)
+        print(f"ear frozen; trainable {sum(q.numel() for q in model.parameters() if q.requires_grad) / 1e6:.2f}M")
     mind_ids = {id(q) for q in model.mind_params()}
     groups = {}
     for n, q in model.named_parameters():

@@ -436,6 +436,7 @@ export default function App({ langSet, setLangSet }: { langSet: LangSetting; set
             <Typography variant="subtitle2">{L(`Μυαλό (${MODELS[model].label})`, `Mind (${MODELS[model].label})`)}</Typography>
             <MindRow label={L("ακούει τον άλλο", "hears the other")} text={heardLog.current.other.join(" ")} />
             <MindRow label={L("ακούει τον εαυτό", "hears itself")} text={heardLog.current.self.join(" ")} />
+            {model === "r6pre0" && <Typography variant="caption" color="warning.main">{L("pre0: το αυτί είναι εκπαιδευμένο· το «περιμένει», το «σκοπεύει» και οι σκέψεις είναι ακόμα αεκπαίδευτα πάνω στο νέο αυτί (τα εκπαιδεύει το στάδιο B, έρχεται ως pre1)", "pre0: the ear is trained; «expects», «intends» and the thoughts are still untrained on the new ear (stage B trains them, coming as pre1)")}</Typography>}
             <MindRow label={L("περιμένει (άλλος)", "expects (other)")} text={canvasNow.mind.other.join(" ")} />
             <MindRow label={L("σκοπεύει (εγώ)", "intends (self)")} text={canvasNow.mind.self.join(" ")} />
             <MindRow label={L("σκέψεις που έστειλε", "thoughts sent")} text={heardLog.current.thoughts.join(" ") || "–"} />

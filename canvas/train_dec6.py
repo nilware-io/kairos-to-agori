@@ -30,6 +30,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(HERE))
 import phonetics as P  # noqa: E402
+import silence  # noqa: E402
 from canvas4_model import MindConfig  # noqa: E402
 from canvas6_model import Canvas6Model  # noqa: E402
 from canvas_model import CanvasConfig, CanvasModel  # noqa: E402
@@ -57,7 +58,8 @@ class Packed:
             x[t: t + u["T"], 12:] = self.codes[u["off"]: u["off"] + u["T"]]
             ev += [(e[0], e[1] + t * self.f, e[2] + t * self.f) for e in u["events"]]
             t += u["T"] + int(rng.uniform(*self.gap) / self.f)
-        return x, ev
+        ev += silence.cdots([(e[1], e[2]) for e in ev], 0.0, self.W * self.f)   # outflow: άνω τελεία = stay silent
+        return x, sorted(ev, key=lambda e: e[1])
 
     def batch(self, B, rng, dev, lead):
         xs, evs = zip(*(self.window(rng) for _ in range(B)))
@@ -120,7 +122,9 @@ def main():
     p.add_argument("--trunk_lr_mult", type=float, default=0.1)
     p.add_argument("--eval_every", type=int, default=250)
     p.add_argument("--unfreeze", default="", help="comma list of cortex prefixes to train too (default: none)")
+    silence.add_args(p)
     a = p.parse_args()
+    silence.configure(a)
     dev = "cuda"
     torch.manual_seed(0)
     out = Path(a.out_dir); out.mkdir(parents=True, exist_ok=True)

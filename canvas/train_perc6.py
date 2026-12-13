@@ -35,6 +35,7 @@ from canvas4_model import MindConfig  # noqa: E402
 from canvas6_model import Canvas6Model  # noqa: E402
 from canvas_model import CanvasConfig  # noqa: E402
 import phonetics as P  # noqa: E402
+import silence  # noqa: E402
 
 
 class Libri:
@@ -44,7 +45,7 @@ class Libri:
         self.tmax, self.f = tmax, 0.04
 
     def batch(self, idx, rng, dev, crop=True):
-        rows, evs = [], []
+        rows, evs, sil = [], [], []
         for i in idx:
             u = self.man[i]
             T = u["T"]
@@ -54,6 +55,7 @@ class Libri:
             lo, hi = s * self.f, (s + L) * self.f
             e = np.array([[x[0], x[1] - lo, x[2] - lo] for x in u["events"] if x[1] >= lo and x[2] <= hi], np.float64).reshape(-1, 3)
             evs.append(e)
+            sil.append(len(silence.cdots(e[:, 1:3].tolist(), 0.0, L * self.f)))     # English: ARPAbet ids, so dots go only to the gr tier
         B, T = len(rows), max(len(r) for r in rows)
         x = np.zeros((B, T, 24), np.int64)
         tl = np.zeros(B, np.int64)
@@ -74,7 +76,8 @@ class Libri:
             valid[b, : n + 1] = True
             ids[b, 1: n + 1] = e[:, 0]
         t = lambda a: torch.from_numpy(a).to(dev)  # noqa: E731
-        return t(x), t(tl), t(tgt), t(ln), {"t0": t(ev["t0"]), "t1": t(ev["t1"]), "valid": t(valid)}, t(ids)
+        dg = np.full((B, max(1, max(sil))), P.ANO - P.GR0 + 1, np.int64)       # gr tier: blank on English speech, '·' in silence
+        return t(x), t(tl), t(tgt), t(ln), {"t0": t(ev["t0"]), "t1": t(ev["t1"]), "valid": t(valid), "sil": t(dg), "sil_len": t(np.array(sil))}, t(ids)
 
 
 N_NOTE = 4                                              # ♩ ♪ ♫ ♬ (music tier; index 0 = CTC blank)
@@ -233,7 +236,8 @@ class Greek(Libri):
             L = min(T, self.tmax)
             rows.append(np.asarray(self.codes[u["off"] + s: u["off"] + s + L]).astype(np.int64))
             lo, hi = s * self.f, (s + L) * self.f
-            ev = sorted((e for e in u["events"] if e[1] >= lo and e[2] <= hi), key=lambda e: e[1])
+            ev = [e for e in u["events"] if e[1] >= lo and e[2] <= hi]
+            ev = sorted(ev + [list(d) for d in silence.cdots([(e[1], e[2]) for e in ev], lo, hi)], key=lambda e: e[1])
             ph = [e[0] - P.PH0 + 1 for e in ev if P.PH0 <= e[0] < P.PH1]
             gr = [e[0] - P.GR0 + 1 for e in ev if P.GR0 <= e[0] < P.PU1]
             tg.append((ph, gr))
@@ -323,6 +327,12 @@ def losses(model, x, tl, tgt, ln, ev, ids, w_lm):
         acc = ((lg[:, :-1].argmax(-1) == ids[:, 1:]).float() * m).sum() / m.sum().clamp_min(1)
         out[f"ctc{c}"], out[f"lm{c}"], out[f"acc{c}"] = ctc.detach(), lm.detach(), acc.detach()
         tot = tot + ctc + w_lm * lm
+        if silence.CFG["period"] > 0:                    # gr tier: only the silence dots (per-frame normalised, as music)
+            lgr = model._perc[c][1].float().log_softmax(-1)
+            sl = F.ctc_loss(lgr.transpose(0, 1), ev["sil"], tl, ev["sil_len"], blank=0, reduction="none", zero_infinity=True)
+            sl = (sl / tl.clamp_min(1)).mean()
+            out[f"sil{c}"] = sl.detach()
+            tot = tot + sl
     out["loss"] = tot
     return out
 
@@ -380,7 +390,9 @@ def main():
                    help="take the auditory cortex (all non-mind tensors, encoders included) from this checkpoint, so the ear "
                         "learns on the cortex that stage B keeps frozen (canvas5-based inits carry a slightly fine-tuned cortex); \"\" = keep")
     p.add_argument("--resume", default="", help="continue from a checkpoint of this script (model + step; fresh optimizer moments)")
+    silence.add_args(p)
     a = p.parse_args()
+    silence.configure(a)
     dev = "cuda"
     torch.manual_seed(a.seed)
     out = Path(a.out_dir); out.mkdir(parents=True, exist_ok=True)

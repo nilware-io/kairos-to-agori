@@ -30,6 +30,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(HERE))
 import phonetics as P  # noqa: E402
+import silence  # noqa: E402
 from canvas6_bridge import BUCKETS, SymbolReader, SymbolWriter, bucket_of, reader_targets  # noqa: E402
 from canvas_model import CanvasConfig, CanvasModel  # noqa: E402
 
@@ -68,7 +69,15 @@ class Dialog:
             nw += 1 + max([e[3] for e in u["events"]], default=0)
             t += u["T"] + int(rng.uniform(*self.gap) / F_S)
             ch = 1 - ch
-        return x, [np.array(e, np.float64).reshape(-1, 4) for e in ev]
+        out = []
+        for c in (0, 1):
+            e = np.array(ev[c], np.float64).reshape(-1, 4)
+            d = silence.cdots(e[:, 1:3].tolist(), 0.0, self.W * F_S)
+            if d:                                                         # άνω τελεία in silence: each its own "word"
+                e = np.concatenate([e, np.array([[k, t0, t1, nw + 1 + n] for n, (k, t0, t1) in enumerate(d)], np.float64)])
+                e = e[np.argsort(e[:, 1], kind="stable")]
+            out.append(e)
+        return x, out
 
 
 def make_batch(ds, B, rng, dev, a):
@@ -212,7 +221,9 @@ def main():
     p.add_argument("--w_read", type=float, default=1.0)
     p.add_argument("--depth_frac", type=float, default=0.5)
     p.add_argument("--den_frac", type=float, default=0.5)
+    silence.add_args(p)
     a = p.parse_args()
+    silence.configure(a)
     dev = "cuda"
     torch.manual_seed(0)
     out = Path(a.out_dir); out.mkdir(parents=True, exist_ok=True)
