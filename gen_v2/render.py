@@ -342,8 +342,12 @@ def render(ep, tts, refs, noises, rng, args):
     if snr is not None:
         bed, kind = noises.bed(n)
         speech_db = adult_db
-        user += set_db(bed, speech_db - snr)
-        meta.update(snr_db=snr, noise=kind)
+        # the voice 2-4x (amplitude) above the bed of the SNR draw, so it is heard over the ambience (Στεφ 13/12/2026)
+        lo, hi = args.voice_boost
+        brng = random.Random(f"{args.seed}:{ep['id']}:voice_boost")   # own stream: the other draws stay as before
+        boost = 20 * np.log10(brng.uniform(lo, hi)) if hi > 1 else 0.0
+        user += set_db(bed, speech_db - snr - boost)
+        meta.update(snr_db=round(snr + boost, 1), snr_draw=snr, noise=kind)
     else:                                        # "clean": still a faint mic floor, never digital zero
         user += set_db(np.random.default_rng(rng.randrange(2**31)).standard_normal(n).astype(np.float32), -72)
     peak = np.abs(user).max()
@@ -371,8 +375,10 @@ def main():
     p.add_argument("--max_cer", type=float, default=0.15)
     p.add_argument("--max_attempts", type=int, default=3)
     p.add_argument("--echo_prob", type=float, default=0.3)
+    p.add_argument("--voice_boost", default="2,4", help="mix: voice amplitude factor range over the bed of the SNR draw (1,1 = old mixes)")
     p.add_argument("--seed", type=int, default=0)
     a = p.parse_args()
+    a.voice_boost = tuple(float(v) for v in a.voice_boost.split(","))
     eps = []
     for f in a.episodes.split(","):
         if Path(f).exists():
