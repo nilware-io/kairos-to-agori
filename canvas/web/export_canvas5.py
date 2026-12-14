@@ -29,6 +29,9 @@ p.add_argument("--to_cortex", type=float, default=0.0, help="canvas6 + --cortex:
 a = p.parse_args()
 ck = torch.load(a.ckpt, map_location="cpu", weights_only=False)
 ARCH = ck.get("arch", "canvas5")
+# train_perc6.py --probe: a training-side capacity probe (Greek reader only; "codes" reads its own code embedding,
+# probe_enc, which the WebGPU engine does not have). The ear's size itself (perc_d, perc_layers) comes from ck["mind"].
+assert not ck.get("probe"), f"{a.ckpt} is a train_perc6.py --probe {ck['probe']} checkpoint: not exportable"
 if a.cortex:
     cx = torch.load(a.cortex, map_location="cpu", weights_only=False)
     mind = ("perc", "m_", "r_", "to_cortex", "t_", "trunk.", "new_", "adapter.")
