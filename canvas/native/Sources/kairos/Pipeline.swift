@@ -44,7 +44,9 @@ public func stageJSON(_ m: [String: Any]) -> String {
   }
 
   func post(_ m: [String: Any]) { if !disposed { emit(stageJSON(m)) } }
-  func error(_ k: StageKind, _ e: any Error) { post(["type": "error", "kind": k.rawValue, "message": "\(e)"]) }
+  func error(_ k: StageKind, _ e: any Error) {
+    post(["type": "error", "kind": k.rawValue].merging((e as? EngineError)?.fields ?? ["message": "\(e)"]) { a, _ in a })
+  }
 
   /// loads the three stages (model first, then encode, decode), posting progress / ready as the workers do.
   /// keep = false ("just this time"): missing weights are fetched into a temporary folder, deleted after loading.
@@ -89,7 +91,7 @@ public func stageJSON(_ m: [String: Any]) -> String {
       kind = .encode
       var ane: MimiCoreML? = nil
       if backend == "coreml" || backend == "ane" {
-        guard let coreml else { throw EngineError("this build has no Core ML models") }
+        guard let coreml else { throw EngineError(code: "no_coreml", "this build has no Core ML models") }
         ane = try await MimiCoreML.load(coreml, cache: cache, units: backend == "ane" ? .cpuAndNeuralEngine : .cpuOnly, fp32: backend == "coreml")
       }
       let mimi = try await weights("mimi.safetensors", "mimi", .encode)

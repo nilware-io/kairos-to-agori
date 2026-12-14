@@ -4,7 +4,7 @@
 // In a normal browser nothing here is used (isNative is false). MIT license.
 import type { Backend, Kind, ModelId, StageMsg } from "./types.ts";
 import { Audio, type Pipeline } from "./pipeline.ts";
-import { lang } from "./i18n.ts";
+import { CodedError, lang } from "./i18n.ts";
 import { call, onNative } from "./bridge.ts";
 export { isNative } from "./bridge.ts";
 
@@ -46,7 +46,8 @@ export class NativePipeline {
   constructor(public model: ModelId, public backend: Backend, onMsg: (m: StageMsg) => void, opts: { store?: boolean } = {}) {
     onNative(`pipe:${this.id}`, onMsg);
     call("pipe.init", { id: this.id, model, backend, store: !!opts.store, lang: lang() })
-      .catch((e) => onMsg({ type: "error", kind: "model", message: String((e as Error)?.message ?? e) }));
+      .catch((e) => onMsg({ type: "error", kind: "model", message: String((e as Error)?.message ?? e),
+                             ...(e instanceof CodedError ? { code: e.code, args: e.args } : {}) }));
   }
   attach(_audio: Audio) { call("pipe.attach", { id: this.id }).catch(() => {}); }
   send(kind: Kind | "all", m: object) { call("pipe.send", { id: this.id, kind, msg: m }).catch(() => {}); }

@@ -221,13 +221,13 @@ final class MicConverter: @unchecked Sendable {
 
   /// mic on with (aec) or without voice processing; asks for permission first
   public func startMic(aec: Bool) async throws {
-    guard await AVAudioApplication.requestRecordPermission() else { throw EngineError("microphone permission denied") }
+    guard await AVAudioApplication.requestRecordPermission() else { throw EngineError(code: "mic_denied", "microphone permission denied") }
     stopMic()
     engine.stop()
     let input = engine.inputNode
     if input.isVoiceProcessingEnabled != aec { try input.setVoiceProcessingEnabled(aec) }
     let f = input.outputFormat(forBus: 0)
-    guard f.sampleRate > 0, let conv = MicConverter(from: f) else { throw EngineError("no microphone") }
+    guard f.sampleRate > 0, let conv = MicConverter(from: f) else { throw EngineError(code: "no_mic", "no microphone") }
     let core = self.core
     input.installTap(onBus: 0, bufferSize: 1024, format: f) { @Sendable buf, _ in conv.convert(buf) { core.mic($0) } }
     micOn = true

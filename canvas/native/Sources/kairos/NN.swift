@@ -10,8 +10,19 @@ import MLX
 }
 
 public struct EngineError: Error, CustomStringConvertible, Sendable {
+  /// English, for logs
   public let description: String
-  public init(_ s: String) { description = s }
+  /// the page's error code (canvas/web/app/src/i18n.ts, ERRORS): the text is looked up when it is shown
+  public let code: String?
+  public let args: [String: String]
+  public init(_ s: String) { description = s; code = nil; args = [:] }
+  public init(code: String, args: [String: String] = [:], _ s: String) { description = s; self.code = code; self.args = args }
+  /// the fields of an error StageMsg / bridge reply
+  public var fields: [String: Any] {
+    var f: [String: Any] = ["message": description]
+    if let code { f["code"] = code; f["args"] = args }
+    return f
+  }
 }
 
 /// A safetensors file as f32 MLX arrays (f16/bf16 are widened exactly, as st.ts does).
@@ -160,7 +171,7 @@ public func attendForTest(_ q: MLXArray, _ k: MLXArray, _ v: MLXArray, _ m: MLXA
 /// crashing. The UI still works there.
 public let simulatorUnsupported: EngineError? = {
   #if targetEnvironment(simulator)
-  EngineError("Το MLX χρειάζεται τη GPU μιας πραγματικής συσκευής· ο iOS Simulator δεν υποστηρίζεται. / MLX needs a real device's GPU; the iOS Simulator is not supported.")
+  EngineError(code: "mlx_simulator", "MLX needs a real device's GPU; the iOS Simulator is not supported")
   #else
   nil
   #endif

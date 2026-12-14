@@ -5,7 +5,7 @@ import {
   Tabs, Toolbar, Typography, Dialog, DialogTitle, DialogContent, DialogContentText, DialogActions,
 } from "@mui/material";
 import { clearAll, downloadToStore, learnedBytes, loadManifest, missing, prune, resetLearned, stored, weightsFor, type Manifest } from "./store.ts";
-import { L, detectLang, lang, num, pick, type LangSetting } from "./i18n.ts";
+import { CodedError, L, detectLang, errText, lang, num, pick, type LangSetting } from "./i18n.ts";
 import { DebugPanel } from "./DebugPanel.tsx";
 import { HSlider } from "./HSlider.tsx";
 import { Docs } from "./Docs.tsx";
@@ -248,7 +248,8 @@ export default function App({ langSet, setLangSet }: { langSet: LangSetting; set
       setTapFrames((f) => ({ ...f, [m.kind]: m.frame }));
     } else if (m.type === "error") {
       tel("error", { kind: m.kind, message: m.message });
-      setStatus({ text: () => L(`σφάλμα (${m.kind}): ${pick(m.message)}`, `error (${m.kind}): ${pick(m.message)}`), sev: "error" });
+      const msg = () => (m.code ? errText(m.code, m.args, lang(), m.message) : pick(m.message));
+      setStatus({ text: () => L(`σφάλμα (${m.kind}): ${msg()}`, `error (${m.kind}): ${msg()}`), sev: "error" });
     }
   }
 
@@ -331,7 +332,8 @@ export default function App({ langSet, setLangSet }: { langSet: LangSetting; set
                        : { text: () => L("Ακούει… πες μια σύντομη ιστορία, σταμάτα, μετά κάνε ερωτήσεις.", "Listening… tell a short story (in Greek), pause, then ask questions."), sev: "success" });
     } catch (err) {
       tel("error", { kind: "start", message: String((err as Error).message) });
-      setStatus({ text: () => L(`Δεν ξεκίνησε: ${(err as Error).message}`, `Could not start: ${(err as Error).message}`), sev: "error" });
+      const why = () => (err instanceof CodedError ? errText(err.code, err.args) : (err as Error).message);
+      setStatus({ text: () => L(`Δεν ξεκίνησε: ${why()}`, `Could not start: ${why()}`), sev: "error" });
     }
   }
   function stop() {

@@ -104,7 +104,8 @@ final class Speaker: Sendable {
     if Shell.log { print("<-", op) }
     do { return (try await handle(op, b), nil) } catch {
       if Shell.log { print("!", op, error) }
-      return (nil, "\(error)")
+      // coded errors go as JSON (bridge.ts turns them into a CodedError; the page picks the text)
+      return (nil, (error as? EngineError).flatMap { $0.code == nil ? nil : stageJSON($0.fields) } ?? "\(error)")
     }
   }
 

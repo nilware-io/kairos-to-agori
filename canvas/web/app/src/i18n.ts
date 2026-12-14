@@ -50,3 +50,31 @@ export function pick(s: string): string {
 export function num(x: number, digits = 0): string {
   return x.toLocaleString(cur === "en" ? "en-US" : "el-GR", { maximumFractionDigits: digits, minimumFractionDigits: digits });
 }
+
+/** Errors travel as a code + arguments (workers, the native app) and become text only when the page
+ *  renders them, in the language of that moment. The message next to the code is English, for logs. */
+export type ErrArgs = Record<string, string | number>;
+const ERRORS: Record<string, (a: ErrArgs) => [el: string, en: string]> = {
+  not_found: (a) => [`δεν βρέθηκε ${a.url} (HTTP ${a.status}) — ανέβηκε ολόκληρος ο φάκελος;`,
+                     `not found: ${a.url} (HTTP ${a.status}) — was the whole folder uploaded?`],
+  not_found_html: (a) => [`δεν βρέθηκε ${a.url} (ο server έδωσε σελίδα HTML) — ανέβηκε ολόκληρος ο φάκελος;`,
+                          `not found: ${a.url} (the server sent an HTML page) — was the whole folder uploaded?`],
+  polyphase_webgpu_only: (a) => [`το ${a.model} (πολυφασικό Mimi ×${a.rate}) τρέχει μόνο σε WebGPU`,
+                                 `${a.model} (polyphase Mimi ×${a.rate}) runs on WebGPU only`],
+  mlx_simulator: () => ["το MLX χρειάζεται τη GPU μιας πραγματικής συσκευής· ο iOS Simulator δεν υποστηρίζεται",
+                        "MLX needs a real device's GPU; the iOS Simulator is not supported"],
+  mic_denied: () => ["δεν δόθηκε άδεια για το μικρόφωνο", "microphone permission denied"],
+  no_mic: () => ["δεν βρέθηκε μικρόφωνο", "no microphone"],
+  no_coreml: () => ["αυτή η έκδοση της εφαρμογής δεν έχει τα μοντέλα Core ML", "this build has no Core ML models"],
+};
+
+/** an error that carries a code (see ERRORS); its message is the English text */
+export class CodedError extends Error {
+  constructor(public code: string, public args: ErrArgs = {}) { super(errText(code, args, "en")); }
+}
+
+/** the text of an error code, in the current language (or the one given); unknown codes: the fallback */
+export function errText(code: string, args: ErrArgs = {}, l: Lang = cur, fallback?: string): string {
+  const f = ERRORS[code];
+  return f ? f(args)[l === "en" ? 1 : 0] : fallback ?? code;
+}

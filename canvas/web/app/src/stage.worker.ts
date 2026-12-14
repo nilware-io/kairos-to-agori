@@ -10,7 +10,7 @@ import { Canvas5Gpu, MindOpts } from "../../gpu/mind.ts";
 import type { MindInfo } from "./types.ts";
 import type { Backend, Kind, ModelId, StageMsg } from "./types.ts";
 import { assetUrl, cached, type Manifest } from "./store.ts";
-import { L, setBoth, setLang } from "./i18n.ts";
+import { CodedError, setBoth, setLang } from "./i18n.ts";
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -38,6 +38,11 @@ let lock: Promise<unknown> = Promise.resolve();
 /** load diagnostics: each step goes to telemetry at once (a crash on a phone loses only the last step) */
 const mark = (step: string, extra: Record<string, unknown> = {}) => post({ type: "mark", kind, step, ...extra } as StageMsg);
 function serial<T>(f: () => Promise<T>): Promise<T> { const r = lock.then(f, f); lock = r.catch(() => {}); return r; }
+/** an error for the page: the code (+ args) when there is one, the page turns it into text */
+function errMsg(k: Kind, err: unknown): StageMsg {
+  const message = String((err as Error)?.message ?? err);
+  return err instanceof CodedError ? { type: "error", kind: k, message, code: err.code, args: err.args } : { type: "error", kind: k, message };
+}
 let gpuErrors = 0;
 Gpu.onError = (message) => { if (gpuErrors++ < 20) post({ type: "error", kind, message: "WebGPU: " + message }); };
 
@@ -59,8 +64,8 @@ async function fetchBytes(rel: string, label: string, tries = 3): Promise<Uint8A
 /** a missing file on static hosts often comes back as an HTML page: name the file instead */
 function check(r: Response, url: string) {
   const ct = r.headers.get("content-type") ?? "";
-  if (!r.ok) throw new Error(L(`δεν βρέθηκε ${url} (HTTP ${r.status}) — ανέβηκε ολόκληρος ο φάκελος;`, `not found: ${url} (HTTP ${r.status}) — was the whole folder uploaded?`));
-  if (ct.includes("text/html")) throw new Error(L(`δεν βρέθηκε ${url} (ο server έδωσε σελίδα HTML) — ανέβηκε ολόκληρος ο φάκελος;`, `not found: ${url} (the server sent an HTML page) — was the whole folder uploaded?`));
+  if (!r.ok) throw new CodedError("not_found", { url, status: r.status });
+  if (ct.includes("text/html")) throw new CodedError("not_found_html", { url });
 }
 
 async function fetchJson(url: string) {
@@ -225,7 +230,7 @@ self.onmessage = async (e: MessageEvent) => {
       const cfg = await fetchJson(`${assets}/model.json`);
       // poc1's RQ-Transformer has no WebGPU port yet: its model stage always runs in WASM
       const backend: Backend = kind === "model" && model === "poc1" ? "wasm" : m.backend;
-      if ((cfg.rate ?? 1) > 1 && backend !== "webgpu") throw new Error(L(`το ${model} (πολυφασικό Mimi ×${cfg.rate}) τρέχει μόνο σε WebGPU`, `${model} (polyphase Mimi ×${cfg.rate}) runs on WebGPU only`));
+      if ((cfg.rate ?? 1) > 1 && backend !== "webgpu") throw new CodedError("polyphase_webgpu_only", { model, rate: cfg.rate });
       const t0 = performance.now();
       setBoth(true);                     // tap groups/descriptions and load errors in both languages: the page picks
       try { engine = backend === "webgpu" ? await makeGpu(model, cfg, assets) : await makeWasm(model, cfg, assets); }
@@ -238,7 +243,7 @@ self.onmessage = async (e: MessageEvent) => {
         try {
           while (queue.length) { const x = queue.shift()!; backlog = queue.length; await serial(() => process(x)); }
         } catch (err) {
-          post({ type: "error", kind, message: String((err as Error)?.message ?? err) });
+          post(errMsg(kind, err));
         }
         busy = false;
       };
@@ -280,6 +285,6 @@ self.onmessage = async (e: MessageEvent) => {
       });
     }
   } catch (err) {
-    post({ type: "error", kind, message: String((err as Error)?.message ?? err) });
+    post(errMsg(kind, err));
   }
 };
