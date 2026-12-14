@@ -15,7 +15,7 @@ function f16table(): Float32Array {
 
 export class Tensor {
   private conv: Float32Array | Int32Array | null = null;
-  constructor(public shape: number[], public dtype: string, private bytes: Uint8Array, public name: string) {}
+  constructor(public shape: number[], public dtype: string, readonly bytes: Uint8Array, public name: string) {}
   get byteLength() { return this.shape.reduce((x, y) => x * y, 1) * 4; }
   get data(): Float32Array | Int32Array {
     if (!this.conv) this.conv = convert(this.dtype, this.bytes, this.shape.reduce((x, y) => x * y, 1), this.name);

@@ -1,6 +1,6 @@
 // "Canvas of the future" streaming model on WebGPU (port of engine/src/canvas.rs). MIT license.
 import { Buf, f, Gpu, Param, Program, Readback, Taps, TapView } from "./runtime.ts";
-import { elt, linear, norm, OP, ropeTable, Weights } from "./nn.ts";
+import { actLinear, elt, selfAttn, linear, norm, normLinear, OP, ropeTable, Weights } from "./nn.ts";
 import { Tensors } from "./st.ts";
 import { L as i18n } from "../app/src/i18n.ts";   // aliased: L is a local name (d_lat) below
 
@@ -90,19 +90,11 @@ export class Block {
   /** x (1, d) in place. pos(): absolute position; rope: table buffer or null */
   rec(p: Program, x: Buf, pos: () => number, rope: Buf | null, staticPos?: number) {
     const { d, h, ffn, size, w, s } = this, hd = d / h;
-    norm(p, x, w.get("n1.weight"), null, s.a, 1, d, this.eps);
-    linear(p, s.a, w.get("attn.qkv.weight"), null, s.qkv, 1, d, 3 * d);
-    if (rope) for (const off of [0, d]) p.run("rope", [1, h, hd, off, 3 * d, 0], [rope, s.qkv], [Math.ceil(h * hd / 2 / 64)]);
-    const kvp = (): Param[] => [1, h, hd, d, 2 * d, 3 * d, size, pos()];
-    const ap = (): Param[] => [1, h, hd, 0, 3 * d, size, pos() + 1, pos(), size, 0, d, f(1 / Math.sqrt(hd))];
-    const dyn = staticPos === undefined;
-    p.run("kv_write", kvp(), [s.qkv, s.qkv, this.kc, this.vc], [Math.ceil(d / 64)], dyn ? { dyn: kvp } : {});
-    p.run("attn_cache", ap(), [s.qkv, this.kc, this.vc, s.att], [h, 1], dyn ? { dyn: ap } : {});
-    linear(p, s.att, w.get("attn.proj.weight"), null, x, 1, d, d, { acc: true });
-    norm(p, x, w.get("n2.weight"), null, s.a, 1, d, this.eps);
-    linear(p, s.a, w.get("mlp.w_in.weight"), null, s.ab, 1, d, 2 * ffn);
-    elt(p, OP.swiglu, ffn, s.ab, null, s.m, { m: ffn });
-    linear(p, s.m, w.get("mlp.w_out.weight"), null, x, 1, ffn, d, { acc: true });
+    normLinear(p, x, w.get("n1.weight"), null, this.eps, s.a, w.lin("attn.qkv.weight"), null, s.qkv, 1, d, 3 * d);
+    selfAttn(p, s.qkv, rope, this.kc, this.vc, s.att, h, hd, size, pos, staticPos);
+    linear(p, s.att, w.lin("attn.proj.weight"), null, x, 1, d, d, { acc: true });
+    normLinear(p, x, w.get("n2.weight"), null, this.eps, s.a, w.lin("mlp.w_in.weight"), null, s.ab, 1, d, 2 * ffn);
+    actLinear(p, "swiglu", s.ab, s.m, w.lin("mlp.w_out.weight"), null, x, 1, ffn, d, { acc: true });
   }
 }
 export type Scratch = { a: Buf; qkv: Buf; att: Buf; ab: Buf; m: Buf };
@@ -142,7 +134,7 @@ export class CanvasGpu {
   }
 
   constructor(public g: Gpu, W: Weights, public c: CanvasCfg, seed: number, public taps?: Taps) {
-    const p = new Program(g);
+    const p = new Program(g, "cortex");
     this.prog = p;
     const T = (group: string, name: string, b: Buf, shape: number[], view: TapView, desc: string, dtype: "f32" | "u32" = "f32") =>
       p.tap(taps, { name, shape, view, desc, dtype, group }, b);
@@ -176,14 +168,15 @@ export class CanvasGpu {
     T(i18n("είσοδος", "input"), "cv.self", selfB, [nq], "codes", i18n("οι κωδικοί που είπε το ίδιο στο προηγούμενο καρέ (ακούει τον εαυτό του)", "the codes it said itself in the previous frame (it hears itself)"), "u32");
 
     // --- frame encoders
+    p.section("inputs");
     const encOut = (name: string, codes: Buf, y: Buf, acc: boolean, proj?: [string, number]) => {
       const E = W.pp(name), ge = g.zeros(de), gn = g.zeros(de), eo = g.zeros(L, name + ".out");
       if (name === "enc_user") this.encU = eo; else if (name === "enc_self") this.encS = eo;
       p.run("vq_gather", [card, de, 0, nq, 0], [E.get("emb.weight"), codes, ge], [1]);
       norm(p, ge, E.get("norm.weight"), null, gn, 1, de, eps);
-      if (!proj) { linear(p, gn, E.get("out.weight"), null, y, 1, de, L); return; }
-      linear(p, gn, E.get("out.weight"), null, eo, 1, de, L);
-      linear(p, eo, W.get(proj[0] + ".weight"), null, y, 1, L, proj[1], { acc });
+      if (!proj) { linear(p, gn, E.lin("out.weight"), null, y, 1, de, L); return; }
+      linear(p, gn, E.lin("out.weight"), null, eo, 1, de, L);
+      linear(p, eo, W.lin(proj[0] + ".weight"), null, y, 1, L, proj[1], { acc });
     };
     // surprise (t > 0): target encoding of the user frame vs the previous "now" estimate
     const x0 = g.zeros(smax * 2 * L, "x0");
@@ -209,13 +202,11 @@ export class CanvasGpu {
     const zp = (): Param[] => [this.S, 2 * L, this.pos > 0 ? 1 : 0];
     p.run("canvas_z", zp(), [x0, this.metaB, this.noiseB, z], [Math.ceil(smax * 2 * L / 64)], { dyn: zp });
     T(i18n("καμβάς", "canvas"), "cv.z", z, [smax, 2 * L], "mat", i18n("ο θορυβώδης καμβάς: η εκτίμηση του προηγούμενου καρέ, μεταφερμένη και ξαναθορυβημένη (slots × [χρήστης | εαυτός])", "the noisy canvas: the previous frame's estimate, shifted and re-noised (slots × [user | self])"));
-    const linS = (xb: Buf, wname: string, bias: boolean, yb: Buf, din: number, dout: number, o: { acc?: boolean; ystride?: number; yoff?: number } = {}) => {
-      for (let r0 = 0; r0 < smax; r0 += 16) {
-        const ps = (): Param[] => [Math.max(0, Math.min(16, this.S - r0)), din, dout, r0 * din, din, 0, (o.yoff ?? 0) + r0 * (o.ystride ?? dout), o.ystride ?? dout,
-          (bias ? 1 : 0) | (o.acc ? 2 : 0), 0];
-        p.run("linear", ps(), [xb, W.get(wname + ".weight"), bias ? W.get(wname + ".bias") : g.dummy, yb], [dout], { dyn: ps });
-      }
-    };
+    // over the S slots of this frame (S <= smax rows)
+    const linS = (xb: Buf, wname: string, bias: boolean, yb: Buf, din: number, dout: number, o: { acc?: boolean; ystride?: number; yoff?: number } = {}) =>
+      linear(p, xb, W.lin(wname + ".weight"), bias ? W.get(wname + ".bias") : null, yb, smax, din, dout, { ...o, nDyn: Sdyn });
+    const actS = (kind: "swiglu" | "silu", xb: Buf, mb: Buf, wname: string, bias: boolean, yb: Buf, din: number, dout: number, acc = false) =>
+      actLinear(p, kind, xb, mb, W.lin(wname + ".weight"), bias ? W.get(wname + ".bias") : null, yb, smax, din, dout, { acc, nDyn: Sdyn });
     const normS = (xb: Buf, wname: string, yb: Buf, dim: number) => {
       const ps = (): Param[] => [this.S, dim, 0, dim, 0, dim, f(eps), 0];
       p.run("norm", ps(), [xb, W.get(wname + ".weight"), g.dummy, yb], [smax], { dyn: ps });
@@ -225,8 +216,7 @@ export class CanvasGpu {
       p.run("elt", ps(), [a, b ?? g.dummy, y], [Math.ceil(smax * width / 256)], { dyn: ps });
     };
     linS(this.featB, "time_mlp.0", true, t1, 4, cc);
-    eltS(OP.silu, cc, t1, null, t2);
-    linS(t2, "time_mlp.2", true, tok, cc, cc);
+    actS("silu", t1, t2, "time_mlp.2", true, tok, cc, cc);
     linS(z, "slot_in", false, tok, 2 * L, cc, { acc: true });
     if (W.has("time_phi.weight")) {             // canvas3: slot span in seconds
       this.tfH = new Float32Array(smax * 75); this.tfB = g.zeros(smax * 75, "tsec_phi");
@@ -241,9 +231,10 @@ export class CanvasGpu {
     p.run("attn_full", lp(), [W.get("loop_query"), kv, pooled], [hh, 1], { dyn: lp });
     T(i18n("καμβάς", "canvas"), "cv.tok", tok, [smax, cc], "mat", i18n("tokens των slots (καμβάς + χρόνος/θέση) πριν τον αποθορυβοποιητή", "slot tokens (canvas + time/position) before the denoiser"));
     T(i18n("καμβάς", "canvas"), "cv.loop", pooled, [cc], "vec", i18n("περίληψη όλου του καμβά (attention pooling) που ξαναμπαίνει στον χρονικό transformer", "summary of the whole canvas (attention pooling) fed back into the temporal transformer"));
-    linear(p, pooled, W.get("loop_out.weight"), null, x, 1, cc, d, { acc: true });
+    linear(p, pooled, W.lin("loop_out.weight"), null, x, 1, cc, d, { acc: true });
     T(i18n("χρονικός transformer", "temporal transformer"), "cv.x_in", x, [d], "vec", i18n("είσοδος + περίληψη καμβά, στην είσοδο του χρονικού transformer", "input + canvas summary, at the input of the temporal transformer"));
     // temporal transformer
+    p.section("temporal");
     const ts = scratch(g, 1, d, c.ffn_dim);
     for (let i = 0; i < c.n_layers; i++) {
       new Block(g, W.pp(`layers.${i}`), d, c.n_heads, c.ffn_dim, c.context, eps, ts).rec(p, x, () => this.pos, this.ropeB);
@@ -253,9 +244,10 @@ export class CanvasGpu {
     norm(p, x, W.get("norm.weight"), null, h, 1, d, eps);
     T(i18n("χρονικός transformer", "temporal transformer"), "cv.h", h, [d], "vec", i18n("η κατάσταση του «μυαλού» στο τώρα (έξοδος, κανονικοποιημένη)", "the state of the “mind” at now (output, normalized)"));
     // denoiser over the slots
+    p.section("denoiser");
     const dc = g.zeros(cc), y = g.zeros(smax * cc), a = g.zeros(smax * cc), qkv = g.zeros(smax * 3 * cc), att = g.zeros(smax * cc),
       ab = g.zeros(smax * 2 * c.den_ffn), mm = g.zeros(smax * c.den_ffn);
-    linear(p, h, W.get("den_cond.weight"), null, dc, 1, d, cc);
+    linear(p, h, W.lin("den_cond.weight"), null, dc, 1, d, cc);
     eltS(OP.addrow, cc, tok, dc, y, cc);
     for (let i = 0; i < c.den_layers; i++) {
       const B = `den_layers.${i}`;
@@ -266,8 +258,7 @@ export class CanvasGpu {
       linS(att, B + ".attn.proj", false, y, cc, cc, { acc: true });
       normS(y, B + ".n2", a, cc);
       linS(a, B + ".mlp.w_in", false, ab, cc, 2 * c.den_ffn);
-      eltS(OP.swiglu, c.den_ffn, ab, null, mm, c.den_ffn);
-      linS(mm, B + ".mlp.w_out", false, y, c.den_ffn, cc, { acc: true });
+      actS("swiglu", ab, mm, B + ".mlp.w_out", false, y, c.den_ffn, cc, true);
     }
     const hid = g.zeros(smax * cc);
     normS(y, "den_norm", hid, cc);
@@ -279,20 +270,20 @@ export class CanvasGpu {
     elt(p, OP.copy, cc, hid, null, nf);
     elt(p, OP.copy, L, x0, null, nf, { aoff: L, yoff: cc });
     this.glB = g.zeros(1, "gate");
-    linear(p, nf, W.get("gate.0.weight"), W.get("gate.0.bias"), g1, 1, cc + L, cc);
-    elt(p, OP.silu, cc, g1, null, g2);
-    linear(p, g2, W.get("gate.2.weight"), W.get("gate.2.bias"), this.glB, 1, cc, 1);
+    linear(p, nf, W.lin("gate.0.weight"), W.get("gate.0.bias"), g1, 1, cc + L, cc);
+    actLinear(p, "silu", g1, g2, W.lin("gate.2.weight"), W.get("gate.2.bias"), this.glB, 1, cc, 1);
     if (W.has("onset_head.weight")) {           // canvas3: when will I speak (P(now) + log-normal mixture)
       const M = c.onset_mix ?? 4;
       this.onB = g.zeros(1 + 3 * M, "onset");
-      linear(p, nf, W.get("onset_head.weight"), W.get("onset_head.bias"), this.onB, 1, cc + L, 1 + 3 * M);
+      linear(p, nf, W.lin("onset_head.weight"), W.get("onset_head.bias"), this.onB, 1, cc + L, 1 + 3 * M);
       T(i18n("πύλη & φωνή", "gate & voice"), "cv.onset", this.onB, [1 + 3 * M], "vec", i18n("πότε θα μιλήσω: P(τώρα), βάρη, μ και log σ των log-normal (canvas3)", "when I will speak: P(now), weights, μ and log σ of the log-normals (canvas3)"));
     }
     T(i18n("πύλη & φωνή", "gate & voice"), "cv.gate", this.glB, [1], "scalar", i18n("πύλη (logit): θέλει να μιλήσει τώρα; σιγμοειδής > κατώφλι ⇒ φωνή", "gate (logit): does it want to speak now? sigmoid > threshold ⇒ voice"));
     // depth transformer over the 12 codebooks (always run; finalize picks voice or silence)
+    p.section("depth");
     const base = g.zeros(dd), zz = g.zeros(dd), er = g.zeros(F), dn = g.zeros(dd), dout = g.zeros(F), logits = g.zeros(card);
-    linear(p, h, W.get("dep_h.weight"), null, base, 1, d, dd);
-    linear(p, nf, W.get("dep_slot.weight"), null, base, 1, cc + L, dd, { acc: true });
+    linear(p, h, W.lin("dep_h.weight"), null, base, 1, d, dd);
+    linear(p, nf, W.lin("dep_slot.weight"), null, base, 1, cc + L, dd, { acc: true });
     const dcodes = g.upload(Uint32Array.from({ length: nq + 1 }, (_, i) => i === 0 ? card : 0), "dcodes");
     const dsc = scratch(g, 1, dd, c.depth_ffn_dim);
     const dblocks = Array.from({ length: c.depth_n_layers }, (_, i) =>
@@ -300,11 +291,10 @@ export class CanvasGpu {
     for (let j = 0; j < nq; j++) {
       elt(p, OP.add, dd, base, W.get("dep_pos"), zz, { boff: j * dd });
       p.run("vq_gather", [card + 1, F, j, 1, 0], [W.get("dep_emb.weight"), dcodes, er], [1]);
-      linear(p, er, W.get("dep_emb_proj.weight"), null, zz, 1, F, dd, { acc: true });
+      linear(p, er, W.lin("dep_emb_proj.weight"), null, zz, 1, F, dd, { acc: true });
       for (const b of dblocks) b.rec(p, zz, () => j, null, j);
-      norm(p, zz, W.get("dep_norm.weight"), null, dn, 1, dd, eps);
-      linear(p, dn, W.get("dep_out.weight"), null, dout, 1, dd, F);
-      linear(p, dout, W.get("dep_heads"), null, logits, 1, F, card, { woff: j * card * F });
+      normLinear(p, zz, W.get("dep_norm.weight"), null, eps, dn, W.lin("dep_out.weight"), null, dout, 1, dd, F);
+      linear(p, dout, W.lin("dep_heads"), null, logits, 1, F, card, { woff: j * card * F });
       if (j === 0) T(i18n("πύλη & φωνή", "gate & voice"), "cv.c0_logits", logits, [card], "vec", i18n("logits του σημασιολογικού κωδικού c0 (2048 επιλογές) πριν τη δειγματοληψία", "logits of the semantic code c0 (2048 choices) before sampling"));
       const sp = (): Param[] => {
         const s = this.sampling, temp = j === 0 ? s.temp : s.temp_ac, k = j === 0 ? s.top_k : s.top_k_ac;
@@ -359,7 +349,7 @@ export class CanvasGpu {
     this.taps?.begin();
     const enc = this.g.dev.createCommandEncoder();
     this.encodeStep(enc, userPrev);
-    this.g.dev.queue.submit([enc.finish()]);
+    this.g.submit(enc);
     return this.finishStep();
   }
 

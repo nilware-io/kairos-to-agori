@@ -1,0 +1,29 @@
+<!doctype html><html><head><meta charset="utf-8"><title>kairos WebGPU bench</title></head><body><pre id="o">bench…</pre><script type="module">
+// Dev-only: runs bench.ts in one Worker per stage, concurrently (as the app's stages run). MIT license.
+// ?roles=model,enc,dec  n=200  warm=10  prof=pass|kernel  opts=sg=0,f16=0,fuse=0  pace=enc:40,dec:40
+// assets=../assets  ref=./ref  model=r6pre1  parity=1  sampled=1  taps=1  post=<url to POST the results>  blank=1
+const Q = new URLSearchParams(location.search), o = document.getElementById("o");
+const roles = (Q.get("roles") ?? "model").split(","), pace = Object.fromEntries((Q.get("pace") ?? "").split(",").filter(Boolean).map((s) => s.split(":")));
+const res = { query: location.search, ua: navigator.userAgent, results: {} };
+const script = Q.get("w") ?? (location.port === "5173" ? "./bench.ts" : "./bench.js");
+let left = roles.length, nready = 0;
+const workers = [];
+for (const role of roles) {
+  const w = new Worker(new URL(script, location.href), { type: "module" });
+  workers.push(w);
+  w.onmessage = async (e) => {
+    if (e.data.ready) { if (++nready === roles.length) workers.forEach((x) => x.postMessage("go")); return; }
+    res.results[role] = e.data;
+    o.textContent += "\n" + JSON.stringify(e.data);
+    if (--left === 0) {
+      if (Q.get("post")) await fetch(Q.get("post"), { method: "POST", body: JSON.stringify(res) });
+      o.textContent += "\nDONE";
+      if (Q.get("blank") === "1") location.href = "about:blank";     // driven runs: free the GPU at once
+    }
+  };
+  w.onerror = (e) => { o.textContent += `\n${role}: ${e.message}`; };
+  w.postMessage({ role, n: +(Q.get("n") ?? 200), warm: +(Q.get("warm") ?? 10), prof: Q.get("prof") ?? "", opts: Q.get("opts") ?? "",
+    assets: Q.get("assets") ?? "../assets", ref: Q.get("ref") ?? "./ref", model: Q.get("model") ?? "r6pre1",
+    pace: +(pace[role] ?? 0), parity: Q.get("parity") !== "0", sampled: Q.get("sampled") === "1", taps: Q.get("taps") === "1" });
+}
+</script></body></html>

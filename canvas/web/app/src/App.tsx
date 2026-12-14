@@ -177,7 +177,7 @@ export default function App({ langSet, setLangSet }: { langSet: LangSetting; set
         refreshStored();
       }
       p = isNative ? asPipeline(new NativePipeline(model, backend, (m: StageMsg) => onMsg(m, t0), { store }))
-                   : new Pipeline(model, backend, (m: StageMsg) => onMsg(m, t0), { man, store, parallel: QS.get("parallel") === "1" });
+                   : new Pipeline(model, backend, (m: StageMsg) => onMsg(m, t0), { man, store, parallel: QS.get("parallel") === "1", gpu: QS.get("gpu") });
       pipe.current = p;
       attached.current = false;
       if (audio.node) { p.attach(audio); attached.current = true; }
