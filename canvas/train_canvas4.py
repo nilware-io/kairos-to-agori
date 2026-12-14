@@ -245,6 +245,8 @@ def main():
     p.add_argument("--freeze_trunk", type=int, default=0, help="canvas5: keep the trunk frozen for the first N steps")
     p.add_argument("--mind_init", default="", help="canvas6: stage-A checkpoint (perception, adapter, trunk, new_*)")
     p.add_argument("--mind_init_keys", default="perc,adapter.,trunk.,new_", help="canvas6: key prefixes taken from --mind_init")
+    p.add_argument("--mind_init_text", default="", help="canvas6: text-stage checkpoint (train_text6.py), loaded after --mind_init")
+    p.add_argument("--mind_init_text_keys", default="trunk.,new_,m_,r_,t_", help="canvas6: key prefixes taken from --mind_init_text")
     p.add_argument("--freeze_ear", type=int, default=0, help="1: the ear (perc*: Greek, English, music tiers) stays as initialised")
     p.add_argument("--freeze_cortex", type=int, default=0, help="1: the canvas3 cortex stays fixed (only the mind and to_cortex train)")
     for k, v in MindConfig().to_dict().items():
@@ -287,6 +289,13 @@ def main():
         r = model.load_state_dict(take, strict=False)
         assert not r.unexpected_keys, r.unexpected_keys[:5]
         print(f"mind init {a.mind_init}: {len(take)} tensors ({a.mind_init_keys})")
+    if a.mind_init_text:              # text prior: trunk, readout, thought heads from train_text6.py (same names)
+        mt = torch.load(a.mind_init_text, map_location="cpu", weights_only=False)["model"]
+        pre = tuple(a.mind_init_text_keys.split(","))
+        take = {k: v for k, v in upgrade(dict(mt), model).items() if k.startswith(pre)}
+        r = model.load_state_dict(take, strict=False)
+        assert not r.unexpected_keys, r.unexpected_keys[:5]
+        print(f"mind init (text) {a.mind_init_text}: {len(take)} tensors ({a.mind_init_text_keys})")
     mind_names = {n for n, _ in model.named_parameters() if n.startswith(("perc", "m_", "r_", "to_cortex", "t_", "trunk.", "new_", "adapter."))}
     missing = [k for k in missing if not k.startswith("trunk.")]
     assert not unexpected and set(missing) <= mind_names | {"m_sched"}, (missing, unexpected)
