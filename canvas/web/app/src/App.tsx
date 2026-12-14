@@ -13,6 +13,7 @@ import { TapBus } from "./TapViews.tsx";
 import { Audio, KINDS, Pipeline } from "./pipeline.ts";
 import type { Backend, Kind, MindInfo, ModelId, StageMsg, TapInfo } from "./types.ts";
 import { flush, tel } from "./telemetry.ts";
+import { asPipeline, isNative, NATIVE_BACKENDS, NativeAudio, NativePipeline } from "./native.ts";
 
 type ModelInfo = { label: string; desc: () => string; gate: boolean; defaultThr: number; rate?: number };
 export const MODELS: Record<ModelId, ModelInfo> = {
@@ -74,7 +75,8 @@ function MindRow({ label, text }: { label: string; text: string }) {
 
 export default function App({ langSet, setLangSet }: { langSet: LangSetting; setLangSet: (l: LangSetting) => void }) {
   const [model, setModel] = useSetting<ModelId>("model7", "r6pre1");     // new key: the new default applies to everyone once
-  const [backend, setBackend] = useSetting<Backend>("backend", hasGpu ? "webgpu" : "wasm");
+  // the native app (native.ts) has its own backends and setting key
+  const [backend, setBackend] = useSetting<Backend>(isNative ? "nbackend" : "backend", isNative ? NATIVE_BACKENDS[0].value : hasGpu ? "webgpu" : "wasm");
   const [temp, setTemp] = useSetting("temp", 0.8);
   const [tempAc, setTempAc] = useSetting("tempAc", 0.7);
   const [thrBy, setThrBy] = useSetting<Record<string, number>>("gthr", {});
@@ -103,7 +105,7 @@ export default function App({ langSet, setLangSet }: { langSet: LangSetting; set
   const bus = useMemo(() => new TapBus(), []);
   const tapSeen = useRef(new Set<Kind>());
 
-  const audio = useMemo(() => new Audio(), []);
+  const audio = useMemo(() => (isNative ? new NativeAudio() : new Audio()), []);
   const pipe = useRef<Pipeline | null>(null);
   const attached = useRef(false);
   const hist = useRef<{ gate: number; surprise: number }[]>([]);
@@ -155,7 +157,7 @@ export default function App({ langSet, setLangSet }: { langSet: LangSetting; set
       setStatus({ text: () => miss.length ? L(`Λήψη ${model} (${backend})…`, `Downloading ${model} (${backend})…`)
                                     : L(`Φόρτωση ${model} από τη συσκευή (${backend})…`, `Loading ${model} from this device (${backend})…`), sev: "info" });
       const t0 = performance.now();
-      const store = (ok ? consent!.store : QS.get("store") !== "0") && typeof caches !== "undefined";
+      const store = (ok ? consent!.store : QS.get("store") !== "0") && (isNative || typeof caches !== "undefined");
       if (miss.length && store) {
         // into the device store first, once, streamed (then every worker just reads it from there)
         try {
@@ -173,7 +175,8 @@ export default function App({ langSet, setLangSet }: { langSet: LangSetting; set
         if (dead) return;
         refreshStored();
       }
-      p = new Pipeline(model, backend, (m: StageMsg) => onMsg(m, t0), { man, store, parallel: QS.get("parallel") === "1" });
+      p = isNative ? asPipeline(new NativePipeline(model, backend, (m: StageMsg) => onMsg(m, t0), { store }))
+                   : new Pipeline(model, backend, (m: StageMsg) => onMsg(m, t0), { man, store, parallel: QS.get("parallel") === "1" });
       pipe.current = p;
       attached.current = false;
       if (audio.node) { p.attach(audio); attached.current = true; }
@@ -309,7 +312,8 @@ export default function App({ langSet, setLangSet }: { langSet: LangSetting; set
       audio.params({ inGain: 10 ** (inGain / 20), outVol: vol, gateDb: gateDb <= -80 ? -Infinity : gateDb });
       await audio.ctx.resume();
       let pcm: Float32Array | undefined;
-      if (sample) {
+      if (sample && audio instanceof NativeAudio) audio.sampleRel = `${model}/sample_user.i16`;   // read natively
+      else if (sample) {
         const r = await fetch(new URL(`assets/${model}/sample_user.i16`, document.baseURI).href);
         if (!r.ok) throw new Error(`sample: HTTP ${r.status}`);
         pcm = Float32Array.from(new Int16Array(await r.arrayBuffer()), (x) => x / 32768);
@@ -382,8 +386,9 @@ export default function App({ langSet, setLangSet }: { langSet: LangSetting; set
               <FormControl size="small" fullWidth>
                 <InputLabel>Backend</InputLabel>
                 <Select label="Backend" value={backend} disabled={running} onChange={(e) => setBackend(e.target.value as Backend)}>
-                  <MenuItem value="webgpu" disabled={!hasGpu}>WebGPU{hasGpu ? "" : L(" (μη διαθέσιμο)", " (unavailable)")}</MenuItem>
-                  <MenuItem value="wasm">WASM (CPU)</MenuItem>
+                  {isNative ? NATIVE_BACKENDS.map((b) => <MenuItem key={b.value} value={b.value}>{b.label}</MenuItem>) : [
+                    <MenuItem key="webgpu" value="webgpu" disabled={!hasGpu}>WebGPU{hasGpu ? "" : L(" (μη διαθέσιμο)", " (unavailable)")}</MenuItem>,
+                    <MenuItem key="wasm" value="wasm">WASM (CPU)</MenuItem>]}
                 </Select>
               </FormControl>
             </Stack>

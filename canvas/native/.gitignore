@@ -1,0 +1,10 @@
+# SwiftPM / Xcode build products and user state
+.build/
+build/
+tmp/
+xcuserdata/
+*.xcuserstate
+.swiftpm/
+DerivedData/
+*.mlpackage
+*.mlmodelc

@@ -1,0 +1,3 @@
+# filled by ../tools/bundle.sh (the vite build -> ui/, the Core ML Mimi exports -> coreml/); not in git
+*
+!.gitignore

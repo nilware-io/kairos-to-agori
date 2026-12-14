@@ -1,13 +1,16 @@
 // Model weights: content-addressed names from assets/manifest.json (written by deploy.sh / hash_assets.py;
 // absent on the dev server -> plain names) and an explicit on-device store (Cache Storage). Weights are
 // never fetched behind the user's back: the page asks first, and asks whether to keep them on the device.
-// Shared by the page and the stage workers. MIT license.
+// Shared by the page and the stage workers. In the native app the weights live in the app's own store
+// (Application Support): the same calls are answered by Swift (bridge.ts). MIT license.
+import { call, isNative, onNative } from "./bridge.ts";
 
 export type Manifest = { version: number; files: Record<string, { file: string; sha256: string; bytes: number }> } | null;
 
 export const CACHE = "kairos-models-v1";
 
 export async function loadManifest(base: string): Promise<Manifest> {
+  if (isNative) return call<Manifest>("store.manifest").catch(() => null);
   try {
     const r = await fetch(new URL("assets/manifest.json", base).href, { cache: "no-cache" });
     if (!r.ok || (r.headers.get("content-type") ?? "").includes("text/html")) return null;
@@ -28,6 +31,7 @@ const hasCaches = () => typeof caches !== "undefined";
 
 /** which of rels are not on the device yet, and their sizes (manifest, else HEAD) */
 export async function missing(base: string, rels: string[], man: Manifest): Promise<{ rel: string; bytes: number }[]> {
+  if (isNative) return call("store.missing", { rels });
   const out = [];
   const c = hasCaches() ? await caches.open(CACHE) : null;
   for (const rel of rels) {
@@ -58,6 +62,7 @@ export async function sha256hex(bytes: Uint8Array): Promise<string> {
 
 /** stored entries: url + bytes; and the total */
 export async function stored(): Promise<{ urls: { url: string; bytes: number }[]; total: number }> {
+  if (isNative) return call("store.stored");
   if (!hasCaches()) return { urls: [], total: 0 };
   const c = await caches.open(CACHE);
   const urls = [];
@@ -70,6 +75,7 @@ export async function stored(): Promise<{ urls: { url: string; bytes: number }[]
 
 /** drop stored weights that the current manifest no longer names (older versions); returns bytes freed */
 export async function prune(base: string, man: Manifest): Promise<number> {
+  if (isNative) return call<number>("store.prune");
   if (!hasCaches() || !man) return 0;
   const keepSet = new Set(Object.keys(man.files).map((rel) => assetUrl(base, rel, man)));
   const c = await caches.open(CACHE);
@@ -83,6 +89,7 @@ export async function prune(base: string, man: Manifest): Promise<number> {
 }
 
 export async function clearAll(): Promise<void> {
+  if (isNative) { await call("store.clear"); return; }
   if (hasCaches()) await caches.delete(CACHE);
 }
 
@@ -109,6 +116,11 @@ export async function resetLearned(): Promise<void> {
  * against the manifest; the sha256 in the name is the version (TLS guards the transfer). */
 export async function downloadToStore(base: string, rels: string[], man: Manifest,
   onProgress: (got: number, total: number) => void): Promise<void> {
+  if (isNative) {
+    onNative("store", (m: { got: number; total: number }) => onProgress(m.got, m.total));
+    try { await call("store.download", { rels }); } finally { onNative("store", null); }
+    return;
+  }
   const c = await caches.open(CACHE);
   const todo = [];
   for (const rel of rels) { const url = assetUrl(base, rel, man); if (!(await c.match(url))) todo.push({ rel, url }); }

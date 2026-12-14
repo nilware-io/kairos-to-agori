@@ -1,7 +1,7 @@
 import type { TapInfo } from "../../gpu/runtime.ts";
 export type { TapInfo };
 export type Kind = "encode" | "model" | "decode";
-export type Backend = "webgpu" | "wasm";
+export type Backend = "webgpu" | "wasm" | "mlx" | "coreml" | "ane";   // mlx / coreml / ane: the native app (native.ts)
 export type ModelId = "r6pre1" | "r6pre0" | "canvas5" | "canvas3" | "canvas2" | "canvas1" | "poc1";
 /** canvas5: what the mind heard / thought this frame (worker -> UI) */
 export type MindInfo = { heard: [number, string][]; thought: string | null; gate: number; other: string[]; self: string[]; events: number;
