@@ -63,3 +63,18 @@ The two paths are pretrained separately, then composed.
   ear does not move), low lr, canvas3-data replay, guards: speaking fraction near canvas3, Whisper CER, response
   latency; stop and keep the previous checkpoint if the speaking fraction drops.
 - **r7** (after the r6 deploy): full joint training of cortex and mind, with more data and a stable mind.
+
+## Text stage before stage B (2026-12-14, `canvas/train_text6.py`)
+
+- **Diagnosis:** the mind learns its language only from ~1 h of unique synthetic dialogue audio and overfits after
+  ~500 stage-B steps. Hypothesis: it has no text prior.
+- **Test:** pretrain the trunk, readout (`r_*`), thought canvases (`t_*`, `m_tok`) and `new_*` on Greek text, then
+  run stage B with `--mind_init_text <ckpt>` (loaded after `--mind_init`, keys `trunk.,new_,m_,r_,t_`).
+- **How text enters:** through the same event stream as stage B. Each line gets synthetic letter times (log-normal,
+  fitted on the MMS alignments of `data_v4_align_r3`), `align_v4.line_events` makes the letter / phone / punctuation
+  events, the render timeline places the lines, and `silence.cdots` adds the άνω τελεία. Then
+  `EventWindows.batch` builds the batches unchanged. Only the adapter term (the ear) is absent, and the cortex is
+  not run (`Canvas4Model.text_forward`, which shares `thought_loss` with stage B).
+- **Data:** v2_daily without the kept ids, the poc1 TinyStories-gr dialogues (`episodes.jsonl`), and TinyStories-gr
+  stories (`episodes.stories.jsonl`, the first 100k by default). Val = the stage-B dialogues as text
+  (v2_daily_kept + child_episodes + story_episodes), held out.

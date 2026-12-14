@@ -261,9 +261,7 @@ class Canvas4Model(CanvasModel):
         mc, cfg = self.mcfg, self.cfg
         B, T, _ = codes.shape
         dev = codes.device
-        K, M = mc.K, mc.mix
-        f = FRAME_S / cfg.rate
-        now = torch.arange(T, device=dev).float() * f                     # frame i reads input up to i·f
+        now = torch.arange(T, device=dev).float() * (FRAME_S / cfg.rate)  # frame i reads input up to i·f
 
         # ---- perception (CTC)
         ctc_l = []
@@ -282,7 +280,23 @@ class Canvas4Model(CanvasModel):
         r = self.readout(hev, ev, now)                                       # (B, T, d)
         out = super().forward(codes, depth_frac=depth_frac, den_frac=den_frac, extra=self.to_cortex(r))
 
-        # ---- thought canvas targets: slot k of channel c at frame i = event n_i^c + k
+        th = self.thought_loss(r, cv, now)
+        loss_tok, loss_time, loss_gate = th["tok"], th["time"], th["tgate"]
+        loss_mind = mc.w_tok * loss_tok + mc.w_time * loss_time + mc.w_gate * loss_gate + mc.w_ctc * loss_ctc
+        out["loss"] = out["loss"] + loss_mind
+        out.update({"mind": loss_mind.detach(), "ctc": loss_ctc.detach(), **{k: v.detach() for k, v in th.items()}})
+        return out
+
+    def thought_loss(self, r, cv, now):
+        """the thought canvases' losses (stage B and the text stage, train_text6.py): r (B, T, d) readout at the
+        frame times now (T,) s; cv: thought-canvas channels {tok, t0, t1, real, n} (B, 2, Mx) sorted by realisation
+        time. -> {tok, time, tgate (scalar losses with grad), per-canvas CE / accuracy (no grad)}"""
+        mc = self.mcfg
+        B, T = r.shape[:2]
+        dev = r.device
+        K, M = mc.K, mc.mix
+        f = FRAME_S / self.cfg.rate
+        # thought canvas targets: slot k of channel c at frame i = event n_i^c + k
         real = cv["real"]                                                    # (B, 2, Mx), +inf pad
         Mx = real.shape[-1]
         n = torch.searchsorted(real.contiguous(), now[None, None].expand(B, 2, -1).contiguous(), right=True)  # (B,2,T)
@@ -329,18 +343,27 @@ class Canvas4Model(CanvasModel):
         loss_time = ((nll_on + nll_du) * wv).sum() / wv.sum().clamp_min(1)
         ge, gv = fl(emit)[:, 1].float(), vs[:, 1].float()
         loss_gate = (F.binary_cross_entropy_with_logits(glog.float(), ge, reduction="none") * gv).sum() / gv.sum().clamp_min(1)
-        loss_mind = mc.w_tok * loss_tok + mc.w_time * loss_time + mc.w_gate * loss_gate + mc.w_ctc * loss_ctc
 
         with torch.no_grad():
             hit = (logits.argmax(-1) == tt).float() * wv
             acc = hit.sum((0, 2)) / wv.sum((0, 2)).clamp_min(1)               # per canvas (other, self)
             acc0 = hit[:, :, 0].sum(0) / wv[:, :, 0].sum(0).clamp_min(1)       # slot 0
             gacc = (((glog > 0).float() == ge).float() * gv).sum() / gv.sum().clamp_min(1)
-        out["loss"] = out["loss"] + loss_mind
-        out.update({"mind": loss_mind.detach(), "ctc": loss_ctc.detach(), "tok": loss_tok.detach(),
-                    "time": loss_time.detach(), "tgate": loss_gate.detach(), "tok_acc_other": acc[0], "tok_acc_self": acc[1],
-                    "tok0_acc_other": acc0[0], "tok0_acc_self": acc0[1], "tgate_acc": gacc})
-        return out
+            ce_c = (ce * wv).sum((0, 2)) / wv.sum((0, 2)).clamp_min(1)          # per canvas CE
+        return {"tok": loss_tok, "time": loss_time, "tgate": loss_gate, "tok_other": ce_c[0], "tok_self": ce_c[1],
+                "tok_acc_other": acc[0], "tok_acc_self": acc[1], "tok0_acc_other": acc0[0], "tok0_acc_self": acc0[1],
+                "tgate_acc": gacc}
+
+    def text_forward(self, ev, cv, T: int):
+        """text stage (train_text6.py): the mind without the auditory cortex. ev: event stream as in forward (heard
+        other / self + emitted thoughts, tokens from text with synthetic times), cv: thought canvases, T: frames
+        of the window. Same mind, readout and thought heads as stage B; no perception, adapter or to_cortex."""
+        mc = self.mcfg
+        now = torch.arange(T, device=ev["tok"].device).float() * (FRAME_S / self.cfg.rate)
+        r = self.readout(self.mind(ev), ev, now)
+        th = self.thought_loss(r, cv, now)
+        loss = mc.w_tok * th["tok"] + mc.w_time * th["time"] + mc.w_gate * th["tgate"]
+        return {"loss": loss, **{k: v.detach() for k, v in th.items()}}
 
 
 def mind_param_report(m: Canvas4Model) -> dict:
