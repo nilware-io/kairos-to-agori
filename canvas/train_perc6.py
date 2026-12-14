@@ -163,18 +163,27 @@ class MusicBatches:
         tl = np.full(B, T, np.int64)
         n = max(1, max(int((c[1] < T * 0.04).sum()) for c in crops))
         tg, ln = np.zeros((B, n), np.int64), np.zeros(B, np.int64)
+        fr = np.zeros((B, T), np.int64)                   # per frame: the note on its beat frame, 0 (blank) elsewhere
         for b, c in enumerate(crops):
-            ts = c[1][c[1] < T * 0.04]
-            tg[b, : len(ts)] = self.nc(ts, self.edges, self.by) + 1; ln[b] = len(ts)
+            ts = np.asarray(c[1], np.float64); ts = ts[ts < T * 0.04]
+            cl = np.asarray(self.nc(ts, self.edges, self.by)) + 1
+            tg[b, : len(ts)] = cl; ln[b] = len(ts)
+            fr[b, np.minimum((ts / 0.04).astype(np.int64), T - 1)] = cl
         t = lambda z: torch.from_numpy(z).to(self.dev)  # noqa: E731
-        return t(x), t(tl), t(tg), t(ln)
+        return t(x), t(tl), t(tg), t(ln), t(fr)
 
     def next(self):
         return self.encode(next(self.it))
 
 
-def losses_music(model, mus, x, tl, tg, ln):
-    """music: phone, letter and ARPAbet tiers blank (empty targets); music tier = ♩ ♪ ♫ ♬ events"""
+NOTE_LOSS = {"kind": "frame", "w_pos": 5.0}       # set from --music_note_loss / --music_note_wpos
+
+
+def losses_music(model, mus, x, tl, tg, ln, fr=None):
+    """music: phone, letter and ARPAbet tiers blank (empty targets); music tier = ♩ ♪ ♫ ♬ events.
+    Notes: "frame" (default) = cross-entropy per frame against the beat frames (the beat times are known, so the
+    ear must find where the beat falls; CTC only asks how many notes there are, and the ear learned to emit
+    ♩ ♪ ♫ at once and smear ♬ evenly), or "ctc"."""
     model.perceive(x)
     out, tot = {}, 0
     B = x.shape[0]
@@ -182,8 +191,18 @@ def losses_music(model, mus, x, tl, tg, ln):
     zl = torch.zeros(B, dtype=torch.long, device=x.device)
     for c in (0, 1):
         lph, lgr, _ = model._perc[c]
-        for nm, lg, t, l_ in (("ph", lph, z, zl), ("gr", lgr, z, zl), ("ar", model._ar[c], z, zl),
-                              ("note", mus.logits(model, c), tg, ln)):
+        if fr is not None and NOTE_LOSS["kind"] == "frame":
+            lg = mus.logits(model, c).float()
+            m = torch.arange(lg.shape[1], device=x.device)[None] < tl[:, None]
+            w = torch.where(fr > 0, NOTE_LOSS["w_pos"], 1.0) * m
+            ce = F.cross_entropy(lg.transpose(1, 2), fr, reduction="none")
+            l = (ce * w).sum() / w.sum().clamp_min(1)
+            out[f"mnote{c}"] = l.detach()
+            tot = tot + l
+        tiers = (("ph", lph, z, zl), ("gr", lgr, z, zl), ("ar", model._ar[c], z, zl))
+        if fr is None or NOTE_LOSS["kind"] != "frame":
+            tiers += (("note", mus.logits(model, c), tg, ln),)
+        for nm, lg, t, l_ in tiers:
             l = F.ctc_loss(lg.float().log_softmax(-1).transpose(0, 1), t, tl, l_, blank=0, reduction="none",
                            zero_infinity=True)
             # empty targets (blank tiers): per frame; "·" tier: per target symbol (as reduction="mean")
@@ -199,9 +218,9 @@ def evaluate_music(model, mus, mv, pred, dev):
     model.eval()
     agg, nb = {}, len(mv.fixed)
     cnt = {k: 0.0 for k in ("note_ed", "note_ref", "note_hyp", "fa_ph", "fa_gr", "fa_ar", "sec")}
-    for x, tl, tg, ln in mv.fixed:
+    for x, tl, tg, ln, fr in mv.fixed:
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            o = losses_music(model, mus, x, tl, tg, ln)
+            o = losses_music(model, mus, x, tl, tg, ln, fr)
             if pred is not None:
                 o.update(pred.loss(model, x, tl)[1])
         for k, v in o.items():
@@ -299,6 +318,11 @@ def evaluate_greek(model, va, a, dev, n=300):
     return agg
 
 
+def add_note_args(p):
+    p.add_argument("--music_note_loss", default="frame", choices=("frame", "ctc"), help="notes: per-frame CE on the beat frames, or CTC")
+    p.add_argument("--music_note_wpos", type=float, default=5.0, help="frame: weight of the beat frames against blank frames")
+
+
 def edit_distance(a, b):
     d = list(range(len(b) + 1))
     for i, x in enumerate(a, 1):
@@ -391,8 +415,10 @@ def main():
                         "learns on the cortex that stage B keeps frozen (canvas5-based inits carry a slightly fine-tuned cortex); \"\" = keep")
     p.add_argument("--resume", default="", help="continue from a checkpoint of this script (model + step; fresh optimizer moments)")
     silence.add_args(p)
+    add_note_args(p)
     a = p.parse_args()
     silence.configure(a)
+    NOTE_LOSS.update(kind=a.music_note_loss, w_pos=a.music_note_wpos)
     dev = "cuda"
     torch.manual_seed(a.seed)
     out = Path(a.out_dir); out.mkdir(parents=True, exist_ok=True)
@@ -480,9 +506,9 @@ def main():
         r = rng.random()
         is_music = False
         if mtr is not None and r < a.music_frac:
-            x, tl, tg, ln = mtr.next()
+            x, tl, tg, ln, fr = mtr.next()
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                o = losses_music(model, mus, x, tl, tg, ln)
+                o = losses_music(model, mus, x, tl, tg, ln, fr)
             is_music = True
         elif a.greek and (rng.random() >= a.replay):
             x, tl, tg = gtr.batch(rng.integers(0, len(gtr.man), a.batch_size), rng, dev)

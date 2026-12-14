@@ -146,17 +146,41 @@ class EventWindows:
         return x.to(dev), t(ev), t(cv), t(ctc)
 
 
+class SelfVoice(EventWindows):
+    """windows of the boy's own voice (data_v6_greek_dec utterances packed into the model channel by
+    train_dec6.Packed, random pauses; the user channel silent): more of "self speaks" than the dialogues hold.
+    Events: ch 1 = the aligned utterances (+ άνω τελεία in the pauses), ch 0 = silence throughout (άνω τελεία)."""
+
+    def __init__(self, d: Path, split: str, mc: MindConfig, rate: int, W: int, sil, n: int, seed=0):
+        from train_dec6 import Packed
+        pk = Packed(d, split, W, np.asarray(sil))
+        rng = np.random.default_rng(seed + (0 if split == "train" else 1))
+        xs, evs = zip(*(pk.window(rng) for _ in range(n)))
+        self.arr = np.stack(xs).astype(np.uint16)
+        self.ev = [np.array([[1, e[0], e[1], e[2]] for e in ev], np.float64).reshape(-1, 4) for ev in evs]
+        self.mc, self.f, self.W, self.man, self.missing, self.cache = mc, FRAME_S / rate, W, [None] * n, set(), {}
+
+    def events(self, w: int) -> np.ndarray:
+        a = self.ev[w]
+        d = np.array([[0, *x] for x in silence.cdots([], 0.0, self.W * self.f)], np.float64).reshape(-1, 4)
+        a = np.concatenate([a, d])
+        return a[np.argsort(a[:, 2], kind="stable")]
+
+
 class Prefetch:
-    def __init__(self, data: EventWindows, B: int, dev, seed=0, n=4):
-        self.data, self.B, self.dev = data, B, dev
+    """batches of `data`; with probability `frac` a batch of `extra` instead (pre2: the boy's own voice)"""
+
+    def __init__(self, data: EventWindows, B: int, dev, seed=0, n=4, extra=None, frac=0.0):
+        self.data, self.B, self.dev, self.extra, self.frac = data, B, dev, extra, frac
         self.rng = np.random.default_rng(seed)
         self.q: queue.Queue = queue.Queue(maxsize=n)
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
         while True:
-            ws = self.rng.integers(0, len(self.data.arr), self.B)
-            self.q.put(self.data.batch(ws, "cpu"))
+            d = self.extra if self.extra is not None and self.rng.random() < self.frac else self.data
+            ws = self.rng.integers(0, len(d.arr), self.B)
+            self.q.put(d.batch(ws, "cpu"))
 
     def next(self):
         x, ev, cv, ctc = self.q.get()
@@ -188,6 +212,17 @@ def main():
     p.add_argument("--data_dir", default=str(ROOT / "data_v3_r2"))
     p.add_argument("--align_dir", default=str(ROOT / "data_v4_align"))
     silence.add_args(p)
+    p.add_argument("--self_voice", default="", help="pre2: data_v6_greek_dec dir -> windows of the boy's own voice mixed into stage B")
+    p.add_argument("--self_voice_frac", type=float, default=0.3)
+    p.add_argument("--self_voice_n", type=int, default=600, help="windows packed once at start")
+    p.add_argument("--music", default="", help="pre2: music replay for the ear, e.g. A:0.85,B:0.15 (train_perc6 E0 losses)")
+    p.add_argument("--music_frac", type=float, default=0.25, help="steps that add a music batch")
+    p.add_argument("--music_sym", default="beat"); p.add_argument("--music_period", type=float, default=0.5)
+    p.add_argument("--music_note_by", default="count"); p.add_argument("--music_note_edges", default="1,3,8")
+    p.add_argument("--music_workers", type=int, default=2); p.add_argument("--tmax", type=int, default=375)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--music_note_loss", default="frame", choices=("frame", "ctc"))
+    p.add_argument("--music_note_wpos", type=float, default=5.0)
     p.add_argument("--init", default=str(ROOT / "runs/canvas3_r2/ckpt_best.pt"))
     p.add_argument("--out_dir", default=str(ROOT / "runs/canvas4_r2"))
     p.add_argument("--batch_size", type=int, default=6)
@@ -292,7 +327,19 @@ def main():
                             lr=a.lr, betas=(0.9, 0.95), fused=True)
     (out / "config.json").write_text(json.dumps({"model": cfg.to_dict(), "mind": mc.to_dict(), "args": vars(a)}, indent=2))
 
-    pf = Prefetch(tr, a.batch_size, dev)
+    sv = None
+    if a.self_voice:
+        sv = SelfVoice(Path(a.self_voice), "train", mc, cfg.rate, tr.W, meta["silence_frame"], a.self_voice_n, a.seed)
+        print(f"self voice: {a.self_voice_n} windows from {a.self_voice}, fraction {a.self_voice_frac}")
+    pf = Prefetch(tr, a.batch_size, dev, extra=sv, frac=a.self_voice_frac)
+    mtr, mus = None, None
+    if a.music:                       # music replay for the ear (train_perc6 E0 losses), so stage B keeps the notes
+        import train_perc6 as TP
+        mus = TP.Mus()
+        TP.NOTE_LOSS.update(kind=a.music_note_loss, w_pos=a.music_note_wpos)
+        mtr = TP.MusicBatches(a, dev, "train")
+        print(f"music replay: {a.music}, fraction {a.music_frac}")
+    mrng = np.random.default_rng(a.seed + 7)
     log = open(out / "log.jsonl", "a")
     best = float("inf")
     t0, frames = time.time(), 0
@@ -303,6 +350,16 @@ def main():
         x, ev, cv, ctc = pf.next()
         with torch.autocast("cuda", dtype=torch.bfloat16):
             o = model(x, ev, cv, ctc, depth_frac=a.depth_frac, den_frac=a.den_frac)
+            if mus is not None:
+                tl = torch.full((x.shape[0],), x.shape[1], device=dev)
+                lb = TP.Mus.blank_loss(model, tl)                     # speech: the music tier stays blank
+                o["loss"] = o["loss"] + lb; o["mus_blank"] = lb.detach()
+        if mtr is not None and mrng.random() < a.music_frac:
+            xm, tlm, tgm, lnm, frm = mtr.next()
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                om = TP.losses_music(model, mus, xm, tlm, tgm, lnm, frm)
+            o["loss"] = o["loss"] + om["loss"]
+            o["mus_note"] = (om["mnote0"] + om["mnote1"]).detach() / 2
         opt.zero_grad(set_to_none=True)
         o["loss"].backward()
         gn = torch.nn.utils.clip_grad_norm_(model.parameters(), a.clip)
@@ -317,7 +374,7 @@ def main():
                   f"loss {float(o['loss']):.3f}")
             return
         if step % a.log_every == 0:
-            r = summarize(o)
+            r = summarize({k: v for k, v in o.items() if not torch.is_tensor(v) or v.numel() <= 4096})
             r.update(step=step, lr=lr, grad_norm=float(gn), frames_per_s=frames / max(1e-9, time.time() - t0))
             r.pop("slot_err", None)
             log.write(json.dumps(r) + "\n"); log.flush()
