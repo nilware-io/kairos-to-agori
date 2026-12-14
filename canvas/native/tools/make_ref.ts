@@ -16,7 +16,7 @@ import { Canvas5Gpu } from "../../web/gpu/mind.ts";
 const [dir, model = "r6pre1", nArg = "250", out = "ref"] = Deno.args;
 const N = +nArg;
 await Deno.mkdir(out, { recursive: true });
-const g = await Gpu.create();
+const g = await Gpu.create(Deno.env.get("KAIROS_GPU_FAST") === "0" ? { fast: false, subgroups: false, f16: false, fuse: false } : {});
 console.log("adapter", JSON.stringify(g.adapterInfo));
 if (!/llvmpipe|lavapipe|swiftshader|cpu/i.test(JSON.stringify(g.adapterInfo)) && !Deno.env.get("ALLOW_GPU"))
   throw new Error("not a CPU adapter: refusing to run on a GPU (set ALLOW_GPU=1 to override)");
