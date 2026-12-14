@@ -8,7 +8,7 @@
 // After the readback the host runs the online CTC (heard events), the thought gate (own thought events) and
 // the canvas carry; new events enter the trunk at the next frame. MIT license.
 import { Buf, f, Gpu, Param, Program, Readback, Taps, TapView } from "./runtime.ts";
-import { elt, linear, norm, OP, ropeTable, Weights } from "./nn.ts";
+import { actLinear, attnCache, elt, selfAttn, linear, norm, normLinear, OP, ropeTable, Weights } from "./nn.ts";
 import { Tensors } from "./st.ts";
 import { L as i18n } from "../app/src/i18n.ts";   // aliased: L is a local name (d_lat) below
 import { Block, CanvasCfg, CanvasGpu, erf, phiZ, scratch } from "./canvas.ts";
@@ -122,42 +122,32 @@ export class Canvas5Gpu {
     const h = g.zeros(d, "trunk.h"), a = g.zeros(d), qkv = g.zeros(3 * d), att = g.zeros(d), fc = g.zeros(4 * d), ge = g.zeros(4 * d);
     const rr = g.zeros(3), tab = g.zeros(64), ph = g.zeros(50), ad1 = g.zeros(d), ad2 = g.zeros(d), hev = g.zeros(d, "hev"), kvb = g.zeros(2 * d);
     for (let k = 0; k < EMAX; k++) {
-      const p = new Program(g);
+      const p = new Program(g, "trunk");
       const sh = { emb: new Float32Array(d), adin: new Float32Array(this.F), hv: new Float32Array(54), krope: new Float32Array(64), pos: 0, heard: false };
       this.slotH.push(sh);
       const embB = g.zeros(d), adB = g.zeros(this.F), hvB = g.zeros(54), krB = g.zeros(64);
       p.hostWrite(embB, () => sh.emb); p.hostWrite(adB, () => sh.adin); p.hostWrite(hvB, () => sh.hv); p.hostWrite(krB, () => sh.krope);
       elt(p, OP.copy, d, embB, null, h);
-      linear(p, adB, W.get("adapter.0.weight"), W.get("adapter.0.bias"), ad1, 1, this.F, d);
-      elt(p, OP.silu, d, ad1, null, ad2);
-      const ap = (): Param[] => [sh.heard ? 1 : 0, d, d, 0, d, 0, 0, d, 3, 0];
-      p.run("linear", ap(), [ad2, W.get("adapter.2.weight"), W.get("adapter.2.bias"), h], [d], { dyn: ap });
+      linear(p, adB, W.lin("adapter.0.weight"), W.get("adapter.0.bias"), ad1, 1, this.F, d);
+      actLinear(p, "silu", ad1, ad2, W.lin("adapter.2.weight"), W.get("adapter.2.bias"), h, 1, d, d, { acc: true, nDyn: () => sh.heard ? 1 : 0 });
       if (k === 0) T(p, i18n("μυαλό (Υ6Φ)", "mind (Υ6Φ)"), "mind.ev_in", h, [d], "vec", i18n("είσοδος του κορμού για το νέο γεγονός: E_Υ6Φ[μονάδα] + E_νέο[token] + E_κανάλι + adapter(σύμβολα φλοιού)", "trunk input for the new event: E_Υ6Φ[unit] + E_new[token] + E_channel + adapter(cortex symbols)"));
       for (let l = 0; l < tr.L; l++) {
         const B = W.pp(`trunk.blocks.${l}`), LT = W.pp(`trunk.time.${l}`);
-        norm(p, h, ones, zer, a, 1, d, 1e-5);
-        linear(p, a, LT.get("r.weight"), null, rr, 1, d, 3);
+        normLinear(p, h, ones, zer, 1e-5, a, LT.lin("r.weight"), null, rr, 1, d, 3);
         p.run("mind_time", [f(tr.tau_scale)], [hvB, rr, tab, ph], [1]);
-        linear(p, ph, LT.get("Wd.weight"), null, h, 1, 25, d, { acc: true });
-        linear(p, ph, LT.get("Wg.weight"), null, h, 1, 25, d, { acc: true, xoff: 25 });
-        norm(p, h, B.get("ln1.weight"), B.get("ln1.bias"), a, 1, d, 1e-5);
-        linear(p, a, B.get("qkv.weight"), B.get("qkv.bias"), qkv, 1, d, 3 * d);
-        for (const off of [0, d]) p.run("rope", [1, H, hd, off, 3 * d, 0], [tab, qkv], [Math.ceil(H * hd / 2 / 64)]);
-        const kvp = (): Param[] => [1, H, hd, d, 2 * d, 3 * d, R, sh.pos];
-        const atp = (): Param[] => [1, H, hd, 0, 3 * d, R, sh.pos + 1, sh.pos, R, 0, d, f(sc)];
-        p.run("kv_write", kvp(), [qkv, qkv, tkc[l], tvc[l]], [Math.ceil(d / 64)], { dyn: kvp });
-        p.run("attn_cache", atp(), [qkv, tkc[l], tvc[l], att], [H, 1], { dyn: atp });
-        linear(p, att, B.get("proj.weight"), B.get("proj.bias"), h, 1, d, d, { acc: true });
-        norm(p, h, B.get("ln2.weight"), B.get("ln2.bias"), a, 1, d, 1e-5);
-        linear(p, a, B.get("fc.weight"), B.get("fc.bias"), fc, 1, d, 4 * d);
-        elt(p, OP.gelu, 4 * d, fc, null, ge);
-        linear(p, ge, B.get("out.weight"), B.get("out.bias"), h, 1, 4 * d, d, { acc: true });
+        linear(p, ph, LT.lin("Wd.weight"), null, h, 1, 25, d, { acc: true });
+        linear(p, ph, LT.lin("Wg.weight"), null, h, 1, 25, d, { acc: true, xoff: 25 });
+        normLinear(p, h, B.get("ln1.weight"), B.get("ln1.bias"), 1e-5, a, B.lin("qkv.weight"), B.get("qkv.bias"), qkv, 1, d, 3 * d);
+        selfAttn(p, qkv, tab, tkc[l], tvc[l], att, H, hd, R, () => sh.pos, undefined, sc);
+        linear(p, att, B.lin("proj.weight"), B.get("proj.bias"), h, 1, d, d, { acc: true });
+        normLinear(p, h, B.get("ln2.weight"), B.get("ln2.bias"), 1e-5, a, B.lin("fc.weight"), B.get("fc.bias"), fc, 1, d, 4 * d);
+        actLinear(p, "gelu", fc, ge, B.lin("out.weight"), B.get("out.bias"), h, 1, 4 * d, d, { acc: true });
         if (k === 0 && (l === 4 || l === tr.L - 1)) T(p, i18n("μυαλό (Υ6Φ)", "mind (Υ6Φ)"), `mind.trunk${l}`, h, [d], "vec", i18n(`κορμός Υ6Φ: residual μετά το στρώμα ${l + 1}/${tr.L} (νέο γεγονός)`, `Υ6Φ trunk: residual after layer ${l + 1}/${tr.L} (new event)`));
       }
       norm(p, h, W.get("trunk.ln_f.weight"), W.get("trunk.ln_f.bias"), hev, 1, d, 1e-5);
       if (k === 0) T(p, i18n("μυαλό (Υ6Φ)", "mind (Υ6Φ)"), "mind.hev", hev, [d], "vec", i18n("η κατάσταση του μυαλού για το νέο γεγονός (έξοδος κορμού) — μνήμη του readout", "the mind's state for the new event (trunk output) — memory of the readout"));
       for (let rl = 0; rl < mc.read_layers; rl++) {
-        linear(p, hev, W.get(`r_layers.${rl}.attn.kv.weight`), null, kvb, 1, d, 2 * d);
+        linear(p, hev, W.lin(`r_layers.${rl}.attn.kv.weight`), null, kvb, 1, d, 2 * d);
         p.run("rope", [1, H, hd, 0, 2 * d, 0], [krB, kvb], [Math.ceil(H * hd / 2 / 64)]);
         const kvp = (): Param[] => [1, H, hd, 0, d, 2 * d, R, sh.pos];
         p.run("kv_write", kvp(), [kvb, kvb, rkc[rl], rvc[rl]], [Math.ceil(d / 64)], { dyn: kvp });
@@ -166,57 +156,54 @@ export class Canvas5Gpu {
     }
 
     // ---------------- frame: readout -> to_cortex, thought canvases
-    const p = this.frameProg = new Program(g);
+    const p = this.frameProg = new Program(g, "readout");
     this.rqH = new Float32Array(25); this.qropeH = new Float32Array(64); this.tinH = new Float32Array(2 * K * d);
     const rqB = g.zeros(25), qrB = g.zeros(64), tinB = g.zeros(2 * K * d);
     p.hostWrite(rqB, () => this.rqH); p.hostWrite(qrB, () => this.qropeH); p.hostWrite(tinB, () => this.tinH);
     const x = g.zeros(d, "readout.x"), q = g.zeros(d), ab = g.zeros(2 * mc.ffn), mm = g.zeros(mc.ffn), r = g.zeros(d, "readout.r");
     elt(p, OP.copy, d, W.get("r_query"), null, x);
-    linear(p, rqB, W.get("r_elapsed.weight"), null, x, 1, 25, d, { acc: true });
+    linear(p, rqB, W.lin("r_elapsed.weight"), null, x, 1, 25, d, { acc: true });
     for (let rl = 0; rl < mc.read_layers; rl++) {
       const B = W.pp(`r_layers.${rl}`);
-      norm(p, x, B.get("n1.weight"), null, a, 1, d, eps);
-      linear(p, a, B.get("attn.q.weight"), null, q, 1, d, d);
+      normLinear(p, x, B.get("n1.weight"), null, eps, a, B.lin("attn.q.weight"), null, q, 1, d, d);
       p.run("rope", [1, H, hd, 0, d, 0], [qrB, q], [Math.ceil(H * hd / 2 / 64)]);
       const atp = (): Param[] => [1, H, hd, 0, d, R, this.nEv, this.nEv - 1, R, 0, d, f(sc)];
-      p.run("attn_cache", atp(), [q, rkc[rl], rvc[rl], att], [H, 1], { dyn: atp });
-      linear(p, att, B.get("attn.proj.weight"), null, x, 1, d, d, { acc: true });
-      norm(p, x, B.get("n2.weight"), null, a, 1, d, eps);
-      linear(p, a, B.get("mlp.w_in.weight"), null, ab, 1, d, 2 * mc.ffn);
-      elt(p, OP.swiglu, mc.ffn, ab, null, mm, { m: mc.ffn });
-      linear(p, mm, B.get("mlp.w_out.weight"), null, x, 1, mc.ffn, d, { acc: true });
+      attnCache(p, atp(), [q, rkc[rl], rvc[rl], att], [H, 1], atp);
+      linear(p, att, B.lin("attn.proj.weight"), null, x, 1, d, d, { acc: true });
+      normLinear(p, x, B.get("n2.weight"), null, eps, a, B.lin("mlp.w_in.weight"), null, ab, 1, d, 2 * mc.ffn);
+      actLinear(p, "swiglu", ab, mm, B.lin("mlp.w_out.weight"), null, x, 1, mc.ffn, d, { acc: true });
     }
     norm(p, x, W.get("r_norm.weight"), null, r, 1, d, eps);
     T(p, i18n("μυαλό (Υ6Φ)", "mind (Υ6Φ)"), "mind.r", r, [d], "vec", i18n("readout: τι διαβάζει ο φλοιός από το μυαλό στο τώρα (ένα query πάνω σε όλα τα γεγονότα)", "readout: what the cortex reads from the mind at now (one query over all events)"));
-    linear(p, r, W.get("to_cortex.weight"), null, extra, 1, d, c.d_model);
+    linear(p, r, W.lin("to_cortex.weight"), null, extra, 1, d, c.d_model);
     T(p, i18n("μυαλό (Υ6Φ)", "mind (Υ6Φ)"), "mind.extra", extra, [c.d_model], "vec", i18n("to_cortex(r): ό,τι προστίθεται στην είσοδο του χρονικού transformer του φλοιού", "to_cortex(r): what is added to the input of the cortex's temporal transformer"));
     // thoughts: 2 canvases x K slots
+    p.section("thoughts");
     const N2 = 2 * K, y = g.zeros(N2 * d, "think.y"), ta = g.zeros(N2 * d), tq = g.zeros(N2 * 3 * d), tt = g.zeros(N2 * d),
       tab2 = g.zeros(N2 * 2 * mc.ffn), tm = g.zeros(N2 * mc.ffn), cb = g.zeros(d), tn = g.zeros(N2 * d, "think.hid");
     const logits = g.zeros(N2 * V, "think.logits"), traw = g.zeros(N2 * 2 * (1 + 3 * mc.mix)), tgl = g.zeros(K, "think.gate");
-    linear(p, r, W.get("t_cond.weight"), null, cb, 1, d, d);
+    linear(p, r, W.lin("t_cond.weight"), null, cb, 1, d, d);
     elt(p, OP.addrow, N2 * d, tinB, cb, y, { m: d });
     for (let l = 0; l < mc.den_layers; l++) {
       const B = W.pp(`t_layers.${l}`);
       norm(p, y, B.get("n1.weight"), null, ta, N2, d, eps);
-      linear(p, ta, B.get("attn.qkv.weight"), null, tq, N2, d, 3 * d);
+      linear(p, ta, B.lin("attn.qkv.weight"), null, tq, N2, d, 3 * d);
       p.run("attn_full", [N2, N2, H, hd, 0, 3 * d, d, 2 * d, 3 * d, 0, d, f(sc)], [tq, tq, tt], [H, N2]);
-      linear(p, tt, B.get("attn.proj.weight"), null, y, N2, d, d, { acc: true });
+      linear(p, tt, B.lin("attn.proj.weight"), null, y, N2, d, d, { acc: true });
       norm(p, y, B.get("n2.weight"), null, ta, N2, d, eps);
-      linear(p, ta, B.get("mlp.w_in.weight"), null, tab2, N2, d, 2 * mc.ffn);
-      elt(p, OP.swiglu, N2 * mc.ffn, tab2, null, tm, { m: mc.ffn });
-      linear(p, tm, B.get("mlp.w_out.weight"), null, y, N2, mc.ffn, d, { acc: true });
+      linear(p, ta, B.lin("mlp.w_in.weight"), null, tab2, N2, d, 2 * mc.ffn);
+      actLinear(p, "swiglu", tab2, tm, B.lin("mlp.w_out.weight"), null, y, N2, mc.ffn, d, { acc: true });
     }
     norm(p, y, W.get("t_norm.weight"), null, tn, N2, d, eps);
-    linear(p, tn, W.get("t_tok.weight"), W.get("t_tok.bias"), logits, N2, d, V);
-    linear(p, tn, W.get("t_time.weight"), W.get("t_time.bias"), traw, N2, d, 2 * (1 + 3 * mc.mix));
-    linear(p, tn, W.get("t_gate.weight"), W.get("t_gate.bias"), tgl, K, d, 1, { xoff: K * d });
+    linear(p, tn, W.lin("t_tok.weight"), W.get("t_tok.bias"), logits, N2, d, V);
+    linear(p, tn, W.lin("t_time.weight"), W.get("t_time.bias"), traw, N2, d, 2 * (1 + 3 * mc.mix));
+    linear(p, tn, W.lin("t_gate.weight"), W.get("t_gate.bias"), tgl, K, d, 1, { xoff: K * d });
     T(p, i18n("σκέψεις", "thoughts"), "mind.think_logits", logits, [N2, V], "mat", i18n(`logits των δύο καμβάδων σκέψης (${K} μελλοντικά tokens του άλλου, ${K} δικά μου) × ${V} tokens`, `logits of the two thought canvases (${K} future tokens of the other, ${K} of mine) × ${V} tokens`));
     T(p, i18n("σκέψεις", "thoughts"), "mind.think_gate", tgl, [K], "vec", i18n("πύλη εξόδου σκέψης (logit) ανά slot του καμβά ΕΑΥΤΟΥ· slot 0 > κατώφλι ⇒ η σκέψη στέλνεται", "thought output gate (logit) per slot of the SELF canvas; slot 0 > threshold ⇒ the thought is sent"));
     this.rb = new Readback(g, [{ buf: logits }, { buf: traw }, { buf: tgl }]);
 
     // ---------------- perception of frame t-1 (both channels)
-    const pp = this.percProg = new Program(g);
+    const pp = this.percProg = new Program(g, "perception");
     const pd = mc.perc_d;
     this.propeH = new Float32Array(64);
     const prB = g.zeros(64);
@@ -225,12 +212,12 @@ export class Canvas5Gpu {
     const outs: { buf: Buf }[] = [];
     [this.cortex.encU, this.cortex.encS].forEach((enc, ch) => {
       const px = g.zeros(pd), hid = g.zeros(pd, `perc${ch}.hid`), lph = g.zeros(mc.N_PH + 1), lgr = g.zeros(mc.N_GR + 1);
-      linear(pp, enc, W.get(`perc_in.${ch}.weight`), null, px, 1, L, pd);
+      linear(pp, enc, W.lin(`perc_in.${ch}.weight`), null, px, 1, L, pd);
       for (let l = 0; l < mc.perc_layers; l++)
         new Block(g, W.pp(`perc.${ch}.${l}`), pd, pd / 64, 3 * pd, R, eps, psc).rec(pp, px, () => this.t - 1, prB);
       norm(pp, px, W.get(`perc_norm.${ch}.weight`), null, hid, 1, pd, eps);
-      linear(pp, hid, W.get(`perc_ph.${ch}.weight`), W.get(`perc_ph.${ch}.bias`), lph, 1, pd, mc.N_PH + 1);
-      linear(pp, hid, W.get(`perc_gr.${ch}.weight`), W.get(`perc_gr.${ch}.bias`), lgr, 1, pd, mc.N_GR + 1);
+      linear(pp, hid, W.lin(`perc_ph.${ch}.weight`), W.get(`perc_ph.${ch}.bias`), lph, 1, pd, mc.N_PH + 1);
+      linear(pp, hid, W.lin(`perc_gr.${ch}.weight`), W.get(`perc_gr.${ch}.bias`), lgr, 1, pd, mc.N_GR + 1);
       const who = ch === 0 ? i18n("του άλλου", "other") : i18n("του εαυτού", "self");
       T(pp, i18n("αντίληψη", "perception"), `perc${ch}.ph`, lph, [mc.N_PH + 1], "vec", i18n(`CTC logits φωνημάτων ${who} (0 = blank) για το προηγούμενο καρέ`, `CTC phoneme logits, ${who} (0 = blank) for the previous frame`));
       T(pp, i18n("αντίληψη", "perception"), `perc${ch}.gr`, lgr, [mc.N_GR + 1], "vec", i18n(`CTC logits γραμμάτων/στίξης ${who} (0 = blank)`, `CTC letter/punctuation logits, ${who} (0 = blank)`));
@@ -238,8 +225,8 @@ export class Canvas5Gpu {
       outs.push({ buf: lph }, { buf: lgr }, { buf: hid });
       if (this.nMu) {                        // canvas6: ARPAbet (adapter input only) and music tiers
         const lar = g.zeros(this.nAr), lmu = g.zeros(this.nMu);
-        linear(pp, hid, W.get(`perc_ar.${ch}.weight`), W.get(`perc_ar.${ch}.bias`), lar, 1, pd, this.nAr);
-        linear(pp, hid, W.get(`perc_mu.${ch}.weight`), W.get(`perc_mu.${ch}.bias`), lmu, 1, pd, this.nMu);
+        linear(pp, hid, W.lin(`perc_ar.${ch}.weight`), W.get(`perc_ar.${ch}.bias`), lar, 1, pd, this.nAr);
+        linear(pp, hid, W.lin(`perc_mu.${ch}.weight`), W.get(`perc_mu.${ch}.bias`), lmu, 1, pd, this.nMu);
         T(pp, i18n("αντίληψη", "perception"), `perc${ch}.mu`, lmu, [this.nMu], "vec", i18n(`CTC logits μουσικής ${who} (0 = blank, ♩ ♪ ♫ ♬)`, `CTC music logits, ${who} (0 = blank, ♩ ♪ ♫ ♬)`));
         outs.push({ buf: lar }, { buf: lmu });
       }
@@ -331,7 +318,7 @@ export class Canvas5Gpu {
       this.percProg.encode(enc, this.taps);
       this.prb.encode(enc);
     }
-    this.g.dev.queue.submit([enc.finish()]);
+    this.g.submit(enc);
     const [frame, th, pr] = await Promise.all([this.cortex.finishStep(), this.rb.read(), t > 0 ? this.prb.read() : Promise.resolve(null)]);
     // 6. thoughts -> estimate, gate -> own thought event
     const V = mc.V, lg = new Float32Array(th[0]), traw = new Float32Array(th[1]), gl = new Float32Array(th[2]);

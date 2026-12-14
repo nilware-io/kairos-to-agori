@@ -47,7 +47,7 @@ export class Audio {
 export class Pipeline {
   workers = {} as Record<Kind, Worker>;
   toEnc: MessagePort; fromDec: MessagePort;
-  constructor(public model: ModelId, public backend: Backend, onMsg: (m: StageMsg) => void, opts: { man?: unknown; store?: boolean; parallel?: boolean } = {}) {
+  constructor(public model: ModelId, public backend: Backend, onMsg: (m: StageMsg) => void, opts: { man?: unknown; store?: boolean; parallel?: boolean; gpu?: string | null } = {}) {
     const chEnc = new MessageChannel(), chEM = new MessageChannel(), chMD = new MessageChannel(), chDec = new MessageChannel();
     const ports: Record<Kind, [MessagePort, MessagePort]> = {
       encode: [chEnc.port2, chEM.port1], model: [chEM.port2, chMD.port1], decode: [chMD.port2, chDec.port1],
@@ -58,7 +58,7 @@ export class Pipeline {
     const order: Kind[] = ["model", "encode", "decode"];
     const init = (kind: Kind) => {
       const [inPort, outPort] = ports[kind];
-      this.workers[kind].postMessage({ type: "init", kind, inPort, outPort, model, backend, base: new URL(".", document.baseURI).href, man: opts.man ?? null, store: !!opts.store, lang: lang() }, [inPort, outPort]);
+      this.workers[kind].postMessage({ type: "init", kind, inPort, outPort, model, backend, base: new URL(".", document.baseURI).href, man: opts.man ?? null, store: !!opts.store, lang: lang(), gpu: opts.gpu ?? null }, [inPort, outPort]);
     };
     for (const kind of KINDS) {
       const w = new Worker(new URL("./stage.worker.ts", import.meta.url), { type: "module" });

@@ -2,7 +2,7 @@
 // One pipeline stage in a Web Worker: "encode" (Mimi), "model" (canvas / poc1) or "decode" (Mimi).
 // Frames flow worklet -> encode -> model -> decode -> worklet over MessagePorts; the main thread only
 // sees stats. Each stage runs on the chosen backend (WebGPU or WASM). MIT license.
-import { Gpu, Taps } from "../../gpu/runtime.ts";
+import { Gpu, GpuOpts, parseGpuOpts, Taps } from "../../gpu/runtime.ts";
 import { readSafetensors } from "../../gpu/st.ts";
 import { MimiDecoder, MimiEncoder } from "../../gpu/mimi.ts";
 import { CanvasGpu } from "../../gpu/canvas.ts";
@@ -29,7 +29,9 @@ interface Engine {
 
 let kind: Kind, engine: Engine, outPort: MessagePort;
 let base = "/";   // page directory (the app may live in a sub-path, e.g. /kairos-canvas2/)
-let man: Manifest = null;   // weights: hashed names (the page has already put them in the device store if the user chose so)
+let man: Manifest = null;
+// WebGPU engine options (runtime.ts GPU_DEFAULTS; the page's ?gpu=sg=0,f16=0,fuse=0,fast=0 turns them off)
+let gpuOpts: Partial<GpuOpts> = {};   // weights: hashed names (the page has already put them in the device store if the user chose so)
 let times: number[] = [], backlog = 0, drops = 0, frames = 0;
 const MAX_BACKLOG = 8;   // frames; beyond this input is dropped to keep latency bounded
 const post = (m: StageMsg) => self.postMessage(m);
@@ -128,7 +130,7 @@ async function makeWasm(model: ModelId, cfg: any, assets: string): Promise<Engin
 
 async function makeGpu(model: ModelId, cfg: any, assets: string): Promise<Engine> {
   mark("gpu_create");
-  const g = await Gpu.create();
+  const g = await Gpu.create(gpuOpts);
   mark("gpu_ok", { limits: { maxBuf: g.dev.limits.maxBufferSize, maxStorage: g.dev.limits.maxStorageBufferBindingSize } });
   const info = { adapter: g.adapterInfo };
   if (kind === "model") {
@@ -223,6 +225,7 @@ self.onmessage = async (e: MessageEvent) => {
       kind = m.kind;
       base = m.base ?? "/";
       man = m.man ?? null;
+      gpuOpts = parseGpuOpts(m.gpu);
       setLang(m.lang === "en" ? "en" : "el");
       outPort = m.outPort;
       const model: ModelId = m.model;

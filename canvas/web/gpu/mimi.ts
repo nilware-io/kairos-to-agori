@@ -1,6 +1,6 @@
 // Streaming Mimi encoder / decoder on WebGPU (port of candle-transformers mimi, v0.1 config). MIT license.
 import { Buf, Gpu, Program, Readback, Taps, TapView } from "./runtime.ts";
-import { elt, linear, norm, OP, ropeTable, StreamConv, StreamConvTr, Weights } from "./nn.ts";
+import { actLinear, attnCache, elt, linear, norm, OP, ropeTable, StreamConv, StreamConvTr, Weights } from "./nn.ts";
 import { Tensors } from "./st.ts";
 import { L } from "../app/src/i18n.ts";
 
@@ -34,7 +34,7 @@ class Transformer {
       norm(p, x, L.get("input_layernorm.weight"), L.get("input_layernorm.bias"), this.h, t, DIM, 1e-5);
       tap("n1", this.h, i);
       for (const [j, n] of ["q", "k", "v"].entries())
-        linear(p, this.h, L.get(`self_attn.${n}_proj.weight`), null, this.qkv, t, DIM, DIM, { yoff: j * DIM, ystride: 3 * DIM });
+        linear(p, this.h, L.lin(`self_attn.${n}_proj.weight`), null, this.qkv, t, DIM, DIM, { yoff: j * DIM, ystride: 3 * DIM });
       tap("qkv", this.qkv, i); tap("tab", this.tabBuf, i);
       for (const off of [0, DIM])
         p.run("rope", [t, NH, HD, off, 3 * DIM, 0], [this.tabBuf, this.qkv], [Math.ceil(t * NH * HD / 2 / 64)]);
@@ -42,15 +42,14 @@ class Transformer {
       p.run("kv_write", [t, NH, HD, DIM, 2 * DIM, 3 * DIM, CTX, 0], [this.qkv, this.qkv, this.kc[i], this.vc[i]],
         [Math.ceil(t * DIM / 64)], { dyn: () => [t, NH, HD, DIM, 2 * DIM, 3 * DIM, CTX, this.pos] });
       const ap = () => [t, NH, HD, 0, 3 * DIM, CTX, this.pos + t, this.pos, CTX, 0, DIM, { f: 1 / Math.sqrt(HD) }];
-      p.run("attn_cache", ap(), [this.qkv, this.kc[i], this.vc[i], this.att], [NH, t], { dyn: ap });
+      attnCache(p, ap(), [this.qkv, this.kc[i], this.vc[i], this.att], [NH, t], ap);
       tap("att", this.att, i); tap("kc", this.kc[i], i);
-      linear(p, this.att, L.get("self_attn.o_proj.weight"), null, this.tmp, t, DIM, DIM);
+      linear(p, this.att, L.lin("self_attn.o_proj.weight"), null, this.tmp, t, DIM, DIM);
       tap("o", this.tmp, i);
       elt(p, OP.lsres, t * DIM, this.tmp, L.get("self_attn_layer_scale.scale"), x, { m: DIM });
       norm(p, x, L.get("post_attention_layernorm.weight"), L.get("post_attention_layernorm.bias"), this.h, t, DIM, 1e-5);
-      linear(p, this.h, L.get("mlp.fc1.weight"), null, this.ff, t, DIM, FFN);
-      elt(p, OP.gelu, t * FFN, this.ff, null, this.ff2);
-      linear(p, this.ff2, L.get("mlp.fc2.weight"), null, this.tmp, t, FFN, DIM);
+      linear(p, this.h, L.lin("mlp.fc1.weight"), null, this.ff, t, DIM, FFN);
+      actLinear(p, "gelu", this.ff, this.ff2, L.lin("mlp.fc2.weight"), null, this.tmp, t, FFN, DIM);
       elt(p, OP.lsres, t * DIM, this.tmp, L.get("mlp_layer_scale.scale"), x, { m: DIM });
       tap("ff2", this.ff2, i); tap("x1", x, i);
     }
@@ -78,7 +77,7 @@ export class MimiEncoder {
   resets: (() => void)[] = [];
   static async create(g: Gpu, t: Tensors, taps?: Taps) {
     const W = new Weights(g, t);
-    await W.preload(["encoder.", "encoder_transformer.", "downsample.", "quantizer."], [".codebook."]);
+    await W.preload(["encoder.", "encoder_transformer.", "downsample.", "quantizer."], [".codebook.", ...(g.has.fast ? ["conv.weight"] : [])]);   // fast: conv weights on first use (f16 or f32 by kernel)
     const m = new MimiEncoder(g, W, taps);
     await g.dev.queue.onSubmittedWorkDone();
     return m;
@@ -86,13 +85,13 @@ export class MimiEncoder {
   /** k streaming encoders on one set of weights (polyphase Mimi, canvas3) */
   static async createMany(g: Gpu, t: Tensors, k: number, taps?: Taps) {
     const W = new Weights(g, t);
-    await W.preload(["encoder.", "encoder_transformer.", "downsample.", "quantizer."], [".codebook."]);
+    await W.preload(["encoder.", "encoder_transformer.", "downsample.", "quantizer."], [".codebook.", ...(g.has.fast ? ["conv.weight"] : [])]);   // fast: conv weights on first use (f16 or f32 by kernel)
     const ms = Array.from({ length: k }, (_, i) => new MimiEncoder(g, W, i === 0 ? taps : undefined));
     await g.dev.queue.onSubmittedWorkDone();
     return ms;
   }
   constructor(public g: Gpu, W: Weights, public tapset?: Taps) {
-    const p = new Program(g);
+    const p = new Program(g, "mimi_enc");
     this.prog = p;
     const tap = (n: string, b: Buf) => { if (!MimiEncoder.debug) return; const c = g.zeros(b.n, "tap"); p.copy(b, c); this.taps.push([n, c]); };
     const T = (name: string, b: Buf, shape: number[], view: TapView, desc: string, dtype: "f32" | "u32" = "f32") =>
@@ -142,13 +141,19 @@ export class MimiEncoder {
     // split RVQ
     const { emb, c2 } = codebooks(g, W);
     this.codes = g.upload(new Uint32Array(NQ), "codes");
-    const r = g.zeros(QDIM);
+    const r = g.zeros(QDIM), dots = g.zeros(BINS, "vq_dots");
     for (const [name, k0, nk] of [["semantic", 0, 1], ["acoustic", 1, NQ - 1]] as const) {
       const Q = W.pp(`quantizer.${name}_residual_vector_quantizer`);
-      linear(p, z, Q.get("input_proj.weight"), null, r, 1, DIM, QDIM);
+      linear(p, z, Q.lin("input_proj.weight"), null, r, 1, DIM, QDIM);
       for (let k = k0; k < k0 + nk; k++) {
+        const sub = k < k0 + nk - 1;
+        if (g.has.fast) {                 // the distances' dot products in parallel (GEMV), then argmin + residual
+          linear(p, r, emb, null, dots, 1, QDIM, BINS, { woff: k * BINS * QDIM });
+          p.run("vq_pick", [BINS, QDIM, 0, k, k, sub ? 1 : 0], [dots, emb, c2, this.codes, r], [1]);
+          continue;
+        }
         p.run("vq_argmin", [BINS, QDIM, 0, k, k], [r, emb, c2, this.codes], [1]);
-        if (k < k0 + nk - 1) p.run("vq_sub", [BINS, QDIM, 0, k, k], [emb, this.codes, r], [1]);
+        if (sub) p.run("vq_sub", [BINS, QDIM, 0, k, k], [emb, this.codes, r], [1]);
       }
     }
     T("enc.codes", this.codes, [NQ], "codes", L("οι 12 κωδικοί Mimi του καρέ (0 = σημασιολογικός, 1–11 ακουστικοί)", "the frame's 12 Mimi codes (0 = semantic, 1–11 acoustic)"), "u32");
@@ -161,7 +166,7 @@ export class MimiEncoder {
     const enc = this.g.dev.createCommandEncoder();
     this.prog.encode(enc, this.tapset);
     this.rb.encode(enc);
-    this.g.dev.queue.submit([enc.finish()]);
+    this.g.submit(enc);
     return new Uint32Array((await this.rb.read())[0]);
   }
 }
@@ -192,20 +197,20 @@ export class MimiDecoder {
   resets: (() => void)[] = [];
   static async create(g: Gpu, t: Tensors, taps?: Taps) {
     const W = new Weights(g, t);
-    await W.preload(["decoder.", "decoder_transformer.", "upsample.", "quantizer."], [".codebook."]);
+    await W.preload(["decoder.", "decoder_transformer.", "upsample.", "quantizer."], [".codebook.", ...(g.has.fast ? ["conv.weight"] : [])]);   // fast: conv weights on first use (f16 or f32 by kernel)
     const m = new MimiDecoder(g, W, taps);
     await g.dev.queue.onSubmittedWorkDone();
     return m;
   }
   static async createMany(g: Gpu, t: Tensors, k: number, taps?: Taps) {
     const W = new Weights(g, t);
-    await W.preload(["decoder.", "decoder_transformer.", "upsample.", "quantizer."], [".codebook."]);
+    await W.preload(["decoder.", "decoder_transformer.", "upsample.", "quantizer."], [".codebook.", ...(g.has.fast ? ["conv.weight"] : [])]);   // fast: conv weights on first use (f16 or f32 by kernel)
     const ms = Array.from({ length: k }, (_, i) => new MimiDecoder(g, W, i === 0 ? taps : undefined));
     await g.dev.queue.onSubmittedWorkDone();
     return ms;
   }
   constructor(public g: Gpu, W: Weights, public tapset?: Taps) {
-    const p = new Program(g);
+    const p = new Program(g, "mimi_dec");
     this.prog = p;
     const reg = <T extends { reset(): void }>(m: T) => { this.resets.push(() => m.reset()); return m; };
     const T = (name: string, b: Buf, shape: number[], view: TapView, desc: string, dtype: "f32" | "u32" = "f32") =>
@@ -217,7 +222,7 @@ export class MimiDecoder {
     for (const [name, k0, nk] of [["semantic", 0, 1], ["acoustic", 1, NQ - 1]] as const) {
       const Q = W.pp(`quantizer.${name}_residual_vector_quantizer`);
       p.run("vq_gather", [BINS, QDIM, k0, nk, 0], [emb, this.codes, q], [1]);
-      linear(p, q, Q.get("output_proj.weight"), null, z, 1, QDIM, DIM, { acc: k0 > 0 });
+      linear(p, q, Q.lin("output_proj.weight"), null, z, 1, QDIM, DIM, { acc: k0 > 0 });
     }
     T("dec.z", z, [DIM], "vec", L("λανθάνον 12.5 Hz από τους κωδικούς (άθροισμα των 12 codebooks)", "12.5 Hz latent from the codes (sum of the 12 codebooks)"));
     let l = 2;
@@ -259,7 +264,7 @@ export class MimiDecoder {
     const enc = this.g.dev.createCommandEncoder();
     this.prog.encode(enc, this.tapset);
     this.rb.encode(enc);
-    this.g.dev.queue.submit([enc.finish()]);
+    this.g.submit(enc);
     return new Float32Array((await this.rb.read())[0]);
   }
 }
