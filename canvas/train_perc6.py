@@ -13,6 +13,10 @@ and the letter tier must stay blank; a new music tier (Mus, blank + ♩ ♪ ♫ 
 On speech batches the music tier must stay blank.
 --pred adds self-supervised prediction heads (as Υ7Α's 4/12/28 ms heads, here +1/+3/+7 frames = 40/120/280 ms):
 from the perception state at t, predict the Mimi codebook-0 token of frame t+k. They train on every batch.
+Ear size (default: as --init, 256x2 = 3.6M): --perc_layers N at the same width grows the ear in depth, the new layers
+starting as identity (the grown ear starts as the init's ear); --perc_d W starts the ear and adapter fresh. Stage B
+then needs the same size: train_canvas4.py --m_perc_d W --m_perc_layers N. The WebGPU engine reads both from model.json.
+--probe cortex|codes: a capacity probe, Greek CTC only (see the flag), not exportable.
 MIT license.
 """
 from __future__ import annotations
@@ -78,6 +82,73 @@ class Libri:
         t = lambda a: torch.from_numpy(a).to(dev)  # noqa: E731
         dg = np.full((B, max(1, max(sil))), P.ANO - P.GR0 + 1, np.int64)       # gr tier: blank on English speech, '·' in silence
         return t(x), t(tl), t(tgt), t(ln), {"t0": t(ev["t0"]), "t1": t(ev["t1"]), "valid": t(valid), "sil": t(dg), "sil_len": t(np.array(sil))}, t(ids)
+
+
+EAR = ("perc_in", "perc.", "perc_norm", "perc_ph", "perc_gr", "perc_ar", "perc_mu")   # tensors sized by perc_d / perc_layers
+PROBE_TRAIN = ("perc_in", "perc.", "perc_norm", "perc_ph", "perc_gr", "probe_enc")      # --probe: the Greek reader only
+
+
+class ProbeModel(Canvas6Model):
+    """--probe codes: the ear reads the Mimi codes through its own trainable embedding (probe_enc, width
+    --probe_enc_d, one per channel) instead of the frozen cortex encoders (d_enc = d_lat = 128), so a probe can tell
+    a capacity limit of the ear from a limit of the 128-d frozen features. Training-side only: not exportable."""
+    probe_enc_d = 0                                   # set before construction; 0 = read the cortex encoders
+
+    def _init(self):
+        super()._init()
+        if self.probe_enc_d:
+            from canvas_model import RMSNorm
+            cfg, De = self.cfg, self.probe_enc_d
+            self.probe_enc = torch.nn.ModuleList(torch.nn.ModuleDict({
+                "emb": torch.nn.EmbeddingBag(cfg.n_q * cfg.card, De, mode="sum"),
+                "norm": RMSNorm(De, eps=cfg.norm_eps)}) for _ in range(2))
+            for e in self.probe_enc:
+                torch.nn.init.normal_(e["emb"].weight, std=1.0 / math.sqrt(cfg.n_q))
+            self.perc_in = torch.nn.ModuleList(torch.nn.Linear(De, self.mcfg.perc_d, bias=False) for _ in range(2))
+            self.register_buffer("probe_off", torch.arange(cfg.n_q) * cfg.card, persistent=False)
+
+    def perceive(self, codes):
+        if not self.probe_enc_d:
+            return super().perceive(codes)
+        nq, (B, T) = self.cfg.n_q, codes.shape[:2]      # as Canvas4Model.perceive, with probe_enc for the cortex encoders
+        rope = self.rope(self.frame_pos(torch.arange(T, device=codes.device)))
+        out = []
+        for c, e in enumerate(self.probe_enc):
+            x = e["norm"](e["emb"]((codes[..., c * nq:(c + 1) * nq].long() + self.probe_off).reshape(-1, nq)).view(B, T, -1))
+            x = self.perc_in[c](x)
+            for b in self.perc[c]:
+                x = b(x, rope=rope, causal=True)
+            x = self.perc_norm[c](x)
+            out.append((self.perc_ph[c](x), self.perc_gr[c](x), x))
+        self._ar = [self.perc_ar[c](x) for c, (_, _, x) in enumerate(out)]
+        self._mu = [self.perc_mu[c](x) for c, (_, _, x) in enumerate(out)]
+        self._perc = out
+        return out
+
+
+def load_ear(sd: dict, ck_mind: dict, mc, model, fresh: bool):
+    """Fit the init checkpoint's ear to the (possibly resized) ear of `model`. Same perc_d: existing layers load,
+    layers beyond the checkpoint's start as identity (zero out-projections), so the grown ear computes exactly what
+    the old one did. Other perc_d (or --perc_fresh): the whole ear and the adapter (its input includes perc_d)
+    start fresh. Any remaining shape mismatch (e.g. --probe codes' perc_in) starts fresh too."""
+    drop = set()
+    if fresh or ck_mind.get("perc_d") != mc.perc_d:
+        drop |= {k for k in sd if k.startswith(EAR + ("adapter.",))}
+    cur = model.state_dict()
+    drop |= {k for k, v in sd.items() if k.startswith(EAR) and k in cur and torch.is_tensor(v) and cur[k].shape != v.shape}
+    sd = {k: v for k, v in sd.items() if k not in drop}
+    grown = []
+    with torch.no_grad():
+        for c in range(2):
+            for l, b in enumerate(model.perc[c]):
+                if f"perc.{c}.{l}.attn.proj.weight" not in sd:
+                    b.attn.proj.weight.zero_(); b.mlp.w_out.weight.zero_()
+                    grown.append(f"{c}.{l}")
+    if drop or grown:
+        print(f"ear: perc_d {ck_mind.get('perc_d')}x{ck_mind.get('perc_layers')} -> {mc.perc_d}x{mc.perc_layers}; "
+              f"fresh tensors {len(drop)} ({', '.join(sorted({k.split('.')[0] for k in drop}))}); "
+              f"identity-init layers {grown}")
+    return sd
 
 
 N_NOTE = 4                                              # ♩ ♪ ♫ ♬ (music tier; index 0 = CTC blank)
@@ -414,19 +485,41 @@ def main():
                    help="take the auditory cortex (all non-mind tensors, encoders included) from this checkpoint, so the ear "
                         "learns on the cortex that stage B keeps frozen (canvas5-based inits carry a slightly fine-tuned cortex); \"\" = keep")
     p.add_argument("--resume", default="", help="continue from a checkpoint of this script (model + step; fresh optimizer moments)")
+    p.add_argument("--perc_d", type=int, default=0, help="ear width (heads = perc_d/64, ffn = 3·perc_d); 0 = as --init (256). "
+                   "Another width starts the ear and the adapter fresh")
+    p.add_argument("--perc_layers", type=int, default=0, help="ear depth per channel; 0 = as --init (2). At the same width the "
+                   "extra layers start as identity, so the grown ear begins as the init's ear")
+    p.add_argument("--perc_fresh", type=int, default=0, help="1: the ear and adapter start fresh even when the shapes match")
+    p.add_argument("--probe", default="", choices=("", "cortex", "codes"),
+                   help="capacity probe: only the Greek reader (perc_in, perc, perc_norm, perc_ph, perc_gr) trains, on the Greek "
+                        "CTC loss alone (no English replay, music, pred heads, adapter or trunk). cortex = reads the frozen "
+                        "cortex encodings (the ear's inputs); codes = reads the Mimi codes through its own trainable embedding "
+                        "(--probe_enc_d), bypassing the 128-d frozen encoders. Needs --greek. Not for export")
+    p.add_argument("--probe_enc_d", type=int, default=512, help="--probe codes: width of the probe's code embedding")
+    p.add_argument("--device", default="cuda", help="cuda, or cpu for smoke tests")
     silence.add_args(p)
     add_note_args(p)
     a = p.parse_args()
     silence.configure(a)
     NOTE_LOSS.update(kind=a.music_note_loss, w_pos=a.music_note_wpos)
-    dev = "cuda"
+    if a.probe:
+        assert a.greek, "--probe trains the Greek reader: give --greek"
+        if a.music or a.pred or a.replay:
+            print(f"probe: Greek CTC only (ignoring --music {a.music!r}, --pred {a.pred!r}, --replay {a.replay})")
+        a.music, a.pred, a.replay = "", "", 0.0
+    dev = a.device
     torch.manual_seed(a.seed)
     out = Path(a.out_dir); out.mkdir(parents=True, exist_ok=True)
     ck = torch.load(a.init, map_location="cpu", weights_only=False)
-    cfg, mc = CanvasConfig(**ck["config"]), MindConfig(**ck["mind"])
-    model = Canvas6Model(cfg, mc, silence_frame=ck["silence_frame"], silence_keys=ck["model"]["silence_keys"].numpy())
+    rk = torch.load(a.resume, map_location="cpu", weights_only=False) if a.resume else None
+    cfg, mc = CanvasConfig(**ck["config"]), MindConfig(**(rk or ck)["mind"])     # resume: the run's own ear size
+    mc.perc_d, mc.perc_layers = a.perc_d or mc.perc_d, a.perc_layers or mc.perc_layers
+    assert mc.perc_d % 64 == 0, "perc_d: heads of 64"
+    ProbeModel.probe_enc_d = a.probe_enc_d if a.probe == "codes" else 0
+    model = ProbeModel(cfg, mc, silence_frame=ck["silence_frame"], silence_keys=ck["model"]["silence_keys"].numpy())
     from vocab_upgrade import upgrade
-    sd = upgrade(dict(ck["model"]), model)        # canvas5 / canvas6-A -> vocabulary 179, adapter + ARPAbet + music
+    sd = load_ear(dict(ck["model"]), ck["mind"], mc, model, bool(a.perc_fresh))
+    sd = upgrade(sd, model)                       # canvas5 / canvas6-A -> vocabulary 179, adapter + ARPAbet + music
     if a.cortex:
         cx = torch.load(a.cortex, map_location="cpu", weights_only=False)
         mind = ("perc", "m_", "r_", "to_cortex", "t_", "trunk.", "new_", "adapter.")
@@ -439,7 +532,6 @@ def main():
     print("init", a.init, "new:", sorted({k.split(".")[0] for k in missing}), "unexpected:", unexpected[:5])
     start = 0
     if a.resume:
-        rk = torch.load(a.resume, map_location="cpu", weights_only=False)
         model.load_state_dict(upgrade(dict(rk["model"]), model))
         start = rk["step"] + 1
         print(f"resumed {a.resume} at step {rk['step']}")
@@ -448,15 +540,20 @@ def main():
     if a.pred:
         pred = Pred(mc.perc_d, [int(k) for k in a.pred.split(",")])
         src = rk if a.resume else ck
-        if "pred" in src and src["pred"] is not None:
+        if src.get("pred") is not None and src["pred"]["h.0.weight"].shape[1] == mc.perc_d:
             pred.load_state_dict(src["pred"]); print("pred heads loaded")
         pred = pred.to(dev).train()
-    train_p = [q for n, q in model.named_parameters() if n.startswith(("perc", "adapter", "new_ch"))]
+    trains = PROBE_TRAIN if a.probe else ("perc", "adapter", "new_ch")
+    train_p = [q for n, q in model.named_parameters() if n.startswith(trains)]
     train_p += list(pred.parameters()) if pred is not None else []
     mus = Mus() if a.music else None
-    trunk_p = [q for n, q in model.named_parameters() if n.startswith("trunk.")]
+    trunk_p = [] if a.probe else [q for n, q in model.named_parameters() if n.startswith("trunk.")]
     for n, q in model.named_parameters():
-        q.requires_grad_(n.startswith(("perc", "adapter", "new_ch", "trunk.")))
+        q.requires_grad_(n.startswith(trains + (() if a.probe else ("trunk.",))))
+    n_ear = sum(q.numel() for n, q in model.named_parameters() if n.startswith(EAR))
+    n_pe = sum(q.numel() for n, q in model.named_parameters() if n.startswith("probe_enc"))
+    print(f"ear {mc.perc_d}x{mc.perc_layers}: {n_ear/1e6:.2f}M params (both channels, all tiers)"
+          + (f" + probe code embedding {n_pe/1e6:.2f}M" if n_pe else "") + (f"; probe {a.probe}" if a.probe else ""))
     opt = torch.optim.AdamW([{"params": train_p, "m": 1.0}, {"params": trunk_p, "m": a.trunk_lr_mult}],
                             lr=a.lr, betas=(0.9, 0.95), weight_decay=0.01)
     tr, va = Libri(Path(a.data_dir), "train", a.tmax), Libri(Path(a.data_dir), "val", a.tmax)
@@ -468,7 +565,7 @@ def main():
         mva = MusicBatches(a, dev, "val", n_fixed=a.music_val)
         mtr = MusicBatches(a, dev, "train")
         print(f"music: {json.dumps(mva.stats)} (val crops {a.music_val}); frac {a.music_frac}, symbols {a.music_sym}")
-    stage = "E2" if a.greek else "E0" if a.music else "A"
+    stage = "probe" if a.probe else "E2" if a.greek else "E0" if a.music else "A"
     print(f"train {len(tr.man)} utts, val {len(va.man)}; params trained {sum(q.numel() for q in train_p)/1e6:.2f}M + trunk {sum(q.numel() for q in trunk_p)/1e6:.2f}M")
     (out / "config.json").write_text(json.dumps({"args": vars(a), "model": cfg.to_dict(), "mind": mc.to_dict()}, indent=1))
     rng = np.random.default_rng(a.seed + start)
@@ -483,7 +580,7 @@ def main():
             print(f"EVAL {step}: " + " ".join(f"{k} {v:.4f}" for k, v in sorted(ev_.items())), flush=True)
             log.write(json.dumps({"step": step, "eval": ev_}) + "\n"); log.flush()
             sd = {"model": model.state_dict(), "config": cfg.to_dict(), "mind": mc.to_dict(), "arch": "canvas6",
-                  "stage": stage, "step": step, "eval": ev_, "silence_frame": ck["silence_frame"],
+                  "stage": stage, "probe": a.probe or None, "step": step, "eval": ev_, "silence_frame": ck["silence_frame"],
                   "pred": pred.state_dict() if pred is not None else None, "pred_ks": pred.ks if pred is not None else None,
                   "mus_notes": "♩♪♫♬",
                   "mus_note_edges": a.music_note_edges if mus is not None else None}
