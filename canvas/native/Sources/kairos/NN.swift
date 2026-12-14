@@ -154,3 +154,14 @@ func attend(_ q: MLXArray, _ k: MLXArray, _ v: MLXArray, mask: MLXArray? = nil) 
 
 /// test hook for the CLI
 public func attendForTest(_ q: MLXArray, _ k: MLXArray, _ v: MLXArray, _ m: MLXArray?) -> MLXArray { attend(q, k, v, mask: m) }
+
+/// The iOS Simulator has no Metal device MLX can use. MLX built with Metal needs it even on the CPU
+/// stream (eval creates a Metal event), so there the model cannot run: the app shows this instead of
+/// crashing. The UI still works there.
+public let simulatorUnsupported: EngineError? = {
+  #if targetEnvironment(simulator)
+  EngineError("Το MLX χρειάζεται τη GPU μιας πραγματικής συσκευής· ο iOS Simulator δεν υποστηρίζεται. / MLX needs a real device's GPU; the iOS Simulator is not supported.")
+  #else
+  nil
+  #endif
+}()

@@ -52,6 +52,7 @@ public func stageJSON(_ m: [String: Any]) -> String {
   public func load(model name: String, backend: String, store: AssetStore, keep: Bool, coreml: URL?, cache: URL) async {
     var kind = StageKind.model
     do {
+      if let e = simulatorUnsupported { throw e }
       let t0 = Prof.now()
       let cfgData = try await store.small("\(name)/model.json")
       let cfg = try JSONDecoder().decode(CanvasCfg.self, from: cfgData)
