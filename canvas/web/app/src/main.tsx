@@ -6,7 +6,7 @@ import { useState } from "react";
 import App from "./App.tsx";
 import { resolveLang, setLang, type LangSetting } from "./i18n.ts";
 
-const TITLE = { el: "Καιρός · το αγόρι", en: "Kairos · the boy" };
+const TITLE = { el: "ΚΑΙΡΟΣ · το αγόρι", en: "KAIROS · the boy" };
 
 function Root() {
   const dark = useMediaQuery("(prefers-color-scheme: dark)");

@@ -1,6 +1,6 @@
 """Social preview image (1200x630) for the kairos web app -> public/og.png
     .venv/bin/python canvas/web/app/make_og.py
-Shows the idea: the adult's voice (blue) and Kairos' (amber) on a timeline, and the "canvas" of future
+Shows the idea: the adult's voice (blue) and KAIROS' (amber) on a timeline, and the "canvas" of future
 slots that grow in size with distance from now (the model's geometry)."""
 from pathlib import Path
 import math
@@ -23,7 +23,7 @@ d = ImageDraw.Draw(img, "RGBA")
 
 # timeline area
 x0, x1, now = 70, 1130, 760
-ya, yk = 395, 505                                   # adult / Kairos lanes
+ya, yk = 395, 505                                   # adult / KAIROS lanes
 rng = np.random.default_rng(7)
 
 def wave(lane_y, segs, color, amp):
@@ -58,14 +58,14 @@ img = Image.blend(img, glow, 0.25)
 d = ImageDraw.Draw(img, "RGBA")
 
 # text
-d.text((70, 70), "Καιρός", font=font("segoeuib.ttf", 96), fill=(255, 255, 255))
+d.text((70, 70), "ΚΑΙΡΟΣ", font=font("segoeuib.ttf", 96), fill=(255, 255, 255))
 d.text((74, 190), "ένα παιδί που ακούει και μιλάει ταυτόχρονα", font=font("segoeui.ttf", 36), fill=(203, 213, 245))
 d.text((74, 245), "full-duplex φωνή στα ελληνικά · μόνο ήχος · τρέχει στον browser (WebGPU)",
        font=font("segoeui.ttf", 24), fill=(160, 170, 210))
 # legend
 lf = font("segoeuib.ttf", 20)
 d.text((x0, ya - 48), "ενήλικας", font=lf, fill=(147, 197, 253), anchor="lb")
-d.text((x0 + 455, yk - 40), "Καιρός", font=lf, fill=(252, 211, 77), anchor="lb")
+d.text((x0 + 455, yk - 40), "το αγόρι", font=lf, fill=(252, 211, 77), anchor="lb")
 d.text((x1, 590), "καμβάς του μέλλοντος →", font=lf, fill=(200, 200, 230), anchor="rb")
 d.text((70, 590), "kairos-lite · MIT", font=font("segoeui.ttf", 20), fill=(140, 150, 190), anchor="lb")
 img.save(OUT, optimize=True)

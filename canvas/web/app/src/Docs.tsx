@@ -1,4 +1,4 @@
-// In-page guide: what Kairos is, how the pipeline works, every setting and every debug tap. MIT license.
+// In-page guide: what KAIROS is, how the pipeline works, every setting and every debug tap. MIT license.
 import { Box, Card, CardContent, Divider, Link, Stack, Table, TableBody, TableCell, TableHead, TableRow, Typography } from "@mui/material";
 import type { Kind, TapInfo } from "./types.ts";
 import { L, pick } from "./i18n.ts";
@@ -49,7 +49,7 @@ export function Docs({ lists }: { lists: Partial<Record<Kind, TapInfo[]>> }) {
   const all = (["encode", "model", "decode"] as Kind[]).flatMap((k) => (lists[k] ?? []).map((t) => ({ ...t, kind: k })));
   return (
     <Stack spacing={2}>
-      <Sec title={L("Τι είναι το αγόρι (έργο Καιρός)", "What the boy is (project Kairos)")}>
+      <Sec title={L("Τι είναι το αγόρι (έργο ΚΑΙΡΟΣ)", "What the boy is (project KAIROS)")}>
         {L(<>
           <P>Ένα μικρό μοντέλο φωνής για τα ελληνικά που <b>ακούει και μιλάει ταυτόχρονα</b> (full-duplex), όπως ένα παιδί σε
             κουβέντα: δεν περιμένει να τελειώσεις, αποφασίζει κάθε 80 ms (canvas3/5: κάθε 40 ms) αν θα μιλήσει. Δουλεύει μόνο με ήχο, χωρίς κείμενο

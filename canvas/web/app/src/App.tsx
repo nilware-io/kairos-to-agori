@@ -347,7 +347,7 @@ export default function App({ langSet, setLangSet }: { langSet: LangSetting; set
     <Box sx={{ pb: "calc(32px + env(safe-area-inset-bottom))", pl: "env(safe-area-inset-left)", pr: "env(safe-area-inset-right)" }}>
       <AppBar position="sticky" elevation={0} sx={{ pt: "env(safe-area-inset-top)" }}>
         <Toolbar variant="dense">
-          <Typography variant="h6" sx={{ flex: 1 }}>{L("Καιρός · το αγόρι", "Kairos · the boy")}</Typography>
+          <Typography variant="h6" sx={{ flex: 1 }}>{L("ΚΑΙΡΟΣ · το αγόρι", "KAIROS · the boy")}</Typography>
           {allReady && <Chip size="small" color="secondary" label={KINDS.map((k) => `${k[0]}:${ready[k]!.backend}`).join(" ")} />}
           <Select variant="standard" disableUnderline value={langSet} onChange={(e) => setLangSet(e.target.value as LangSetting)}
             sx={{ ml: 1, color: "inherit", fontSize: 14, "& .MuiSvgIcon-root": { color: "inherit" } }}

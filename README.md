@@ -1,4 +1,4 @@
-# Καιρός · to-agori
+# ΚΑΙΡΟΣ · to-agori
 
 **A child that listens and talks at the same time.** to-agori ("the boy") is **the first model of [KAIROS](https://github.com/nilware-io/kairos)** (design version Ο5δ): a small full-duplex voice model for Greek. It works on audio only, with no text in between, and runs entirely in the browser on WebGPU.
 
