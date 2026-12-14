@@ -174,7 +174,8 @@ def evaluate(model, data: EventWindows, a, dev):
         ws = np.arange(s, min(s + a.batch_size, N))
         x, ev, cv, ctc = data.batch(ws, dev)
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            o = summarize(model(x, ev, cv, ctc, depth_frac=1.0))
+            o = summarize({k: v for k, v in model(x, ev, cv, ctc, depth_frac=1.0).items()
+                           if not torch.is_tensor(v) or v.numel() <= 4096})      # canvas6 also returns per-frame tensors
         for k, v in o.items():
             acc[k] = np.add(acc.get(k, 0), v)
         n += 1

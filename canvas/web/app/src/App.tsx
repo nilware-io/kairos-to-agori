@@ -16,6 +16,7 @@ import { flush, tel } from "./telemetry.ts";
 
 type ModelInfo = { label: string; desc: () => string; gate: boolean; defaultThr: number; rate?: number };
 export const MODELS: Record<ModelId, ModelInfo> = {
+  r6pre1: { label: "to-agori-r6-pre1", desc: () => L("προεπισκόπηση του σταδίου B: ο νους εκπαιδευμένος σε διαλόγους (περιμένει, σκοπεύει, σκέψεις, άνω τελεία · για τη σιωπή) πάνω στο αυτί του r6 και στη φωνή του canvas3 (παγωμένα) — μόνο WebGPU", "stage-B preview: the mind trained on dialogs (expects, intends, thoughts, άνω τελεία · for silence) on the r6 ear and the canvas3 voice (both frozen) — WebGPU only"), gate: true, defaultThr: 0.4, rate: 2 },
   r6pre0: { label: "to-agori-r6-pre0", desc: () => L("προεπισκόπηση του r6: το αυτί του r6 (ελληνικά + αγγλικά + μουσική ♩ ♪ ♫ ♬, στο μέσο της προεκπαίδευσης με μουσική) και ο νους, πάνω στη φωνή του canvas3· ο νους ακόμα δεν οδηγεί τη φωνή — μόνο WebGPU", "r6 preview: the r6 ear (Greek + English + music ♩ ♪ ♫ ♬, midway through music pretraining) and the mind, on the canvas3 voice; the mind does not drive the voice yet — WebGPU only"), gate: true, defaultThr: 0.4, rate: 2 },
   canvas5: { label: "canvas5", desc: () => L("καμβάς canvas3 + φωνητικό μυαλό (κορμός Υ6Φ, εσωτερικές σκέψεις), καρέ 40 ms — μόνο WebGPU", "canvas3 canvas + phonetic mind (Υ6Φ trunk, inner thoughts), 40 ms frames — WebGPU only"), gate: true, defaultThr: 0.01, rate: 2 },
   canvas3: { label: "canvas3", desc: () => L("καμβάς με χρόνο, καρέ 40 ms (πολυφασικό Mimi ×2) — μόνο WebGPU", "canvas with time, 40 ms frames (polyphase Mimi ×2) — WebGPU only"), gate: true, defaultThr: 0.4, rate: 2 },
@@ -23,7 +24,7 @@ export const MODELS: Record<ModelId, ModelInfo> = {
   canvas1: { label: "canvas1", desc: () => L("καμβάς, βασικό (24.6M)", "canvas, base (24.6M)"), gate: true, defaultThr: 0.5 },
   poc1: { label: "poc1", desc: () => L("RQ-Transformer (68.7M), μοντέλο μόνο σε WASM", "RQ-Transformer (68.7M), model stage WASM only"), gate: false, defaultThr: 0.5 },
 };
-const MODEL_ORDER: ModelId[] = ["r6pre0", "canvas5", "canvas3", "canvas2", "canvas1", "poc1"];
+const MODEL_ORDER: ModelId[] = ["r6pre1", "r6pre0", "canvas5", "canvas3", "canvas2", "canvas1", "poc1"];
 const hasGpu = typeof navigator !== "undefined" && !!(navigator as any).gpu;
 
 /** a decision is an option with a default: persisted settings */
@@ -72,7 +73,7 @@ function MindRow({ label, text }: { label: string; text: string }) {
 }
 
 export default function App({ langSet, setLangSet }: { langSet: LangSetting; setLangSet: (l: LangSetting) => void }) {
-  const [model, setModel] = useSetting<ModelId>("model6", "r6pre0");     // new key: the new default applies to everyone once
+  const [model, setModel] = useSetting<ModelId>("model7", "r6pre1");     // new key: the new default applies to everyone once
   const [backend, setBackend] = useSetting<Backend>("backend", hasGpu ? "webgpu" : "wasm");
   const [temp, setTemp] = useSetting("temp", 0.8);
   const [tempAc, setTempAc] = useSetting("tempAc", 0.7);
@@ -375,7 +376,7 @@ export default function App({ langSet, setLangSet }: { langSet: LangSetting; set
                 <InputLabel>{L("Μοντέλο", "Model")}</InputLabel>
                 <Select label={L("Μοντέλο", "Model")} value={model} disabled={running} onChange={(e) => setModel(e.target.value as ModelId)}>
                   <MenuItem value="to-agori-r6" disabled>to-agori-r6 {L("(σε εκπαίδευση: ελληνικά + αγγλικά)", "(in training: Greek + English)")}</MenuItem>
-                  {MODEL_ORDER.map((m) => <MenuItem key={m} value={m}>{MODELS[m].label}{m === "r6pre0" ? L(" (προεπιλογή)", " (default)") : ""}</MenuItem>)}
+                  {MODEL_ORDER.map((m) => <MenuItem key={m} value={m}>{MODELS[m].label}{m === "r6pre1" ? L(" (προεπιλογή)", " (default)") : ""}</MenuItem>)}
                 </Select>
               </FormControl>
               <FormControl size="small" fullWidth>
