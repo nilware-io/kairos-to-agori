@@ -17,6 +17,7 @@ import { asPipeline, isNative, NATIVE_BACKENDS, NativeAudio, NativePipeline } fr
 
 type ModelInfo = { label: string; desc: () => string; gate: boolean; defaultThr: number; rate?: number };
 export const MODELS: Record<ModelId, ModelInfo> = {
+  r6pre3t: { label: "to-agori-r6-pre3-t", desc: () => L("όπως το pre3, αλλά ο νους πρώτα προεκπαιδευμένος σε ελληνικό κείμενο (93M χαρακτήρες) — WebGPU ή η εφαρμογή kairos", "like pre3, but the mind first pretrained on Greek text (93M characters) — WebGPU or the kairos app"), gate: true, defaultThr: 0.4, rate: 2 },
   r6pre3: { label: "to-agori-r6-pre3", desc: () => L("ο νους σε 7× περισσότερους διαλόγους (386 νέοι καθημερινοί διάλογοι, κριμένοι από γλωσσικό μοντέλο), με το αυτί του pre2 — WebGPU ή η εφαρμογή kairos", "the mind on 7× more dialogs (386 new everyday dialogs, judged by a language model), with the pre2 ear — WebGPU or the kairos app"), gate: true, defaultThr: 0.4, rate: 2 },
   r6pre2: { label: "to-agori-r6-pre2", desc: () => L("το αυτί μαθαίνει ελληνικά (FLEURS και συνθετική φωνή), νότες ανά καρέ, και ο νους σε διαλόγους με τη φωνή πάνω από τον θόρυβο, τη φωνή του αγοριού και μουσική · άνω τελεία για τη σιωπή — WebGPU ή η εφαρμογή kairos", "the ear learns Greek (FLEURS and synthetic voices), per-frame notes, and the mind on dialogs with the voice above the noise, the boy's own voice and music · άνω τελεία for silence — WebGPU or the kairos app"), gate: true, defaultThr: 0.4, rate: 2 },
   r6pre1: { label: "to-agori-r6-pre1", desc: () => L("προεπισκόπηση του σταδίου B: ο νους εκπαιδευμένος σε διαλόγους (περιμένει, σκοπεύει, σκέψεις, άνω τελεία · για τη σιωπή) πάνω στο αυτί του r6 και στη φωνή του canvas3 (παγωμένα) — WebGPU ή η εφαρμογή kairos", "stage-B preview: the mind trained on dialogs (expects, intends, thoughts, άνω τελεία · for silence) on the r6 ear and the canvas3 voice (both frozen) — WebGPU or the kairos app"), gate: true, defaultThr: 0.4, rate: 2 },
@@ -27,7 +28,7 @@ export const MODELS: Record<ModelId, ModelInfo> = {
   canvas1: { label: "canvas1", desc: () => L("καμβάς, βασικό (24.6M)", "canvas, base (24.6M)"), gate: true, defaultThr: 0.5 },
   poc1: { label: "poc1", desc: () => L("RQ-Transformer (68.7M), μοντέλο μόνο σε WASM", "RQ-Transformer (68.7M), model stage WASM only"), gate: false, defaultThr: 0.5 },
 };
-const MODEL_ORDER: ModelId[] = ["r6pre3", "r6pre2", "r6pre1", "r6pre0", "canvas5", "canvas3", "canvas2", "canvas1", "poc1"];
+const MODEL_ORDER: ModelId[] = ["r6pre3t", "r6pre3", "r6pre2", "r6pre1", "r6pre0", "canvas5", "canvas3", "canvas2", "canvas1", "poc1"];
 const hasGpu = typeof navigator !== "undefined" && !!(navigator as any).gpu;
 
 /** a decision is an option with a default: persisted settings */
